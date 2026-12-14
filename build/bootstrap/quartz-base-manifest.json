@@ -1,0 +1,38 @@
+{
+  "distribution": "Quartz",
+  "base": "Arch Linux",
+  "target_arch": "x86_64",
+  "init_system": "systemd",
+  "mirror_policy": {
+    "mirror": "https://mirror.rackspace.com/archlinux",
+    "snapshot_directory": "https://archive.archlinux.org",
+    "package_verification": "sha256-from-SyncDesc-and-package-signatures",
+    "pinning": "Use date-pinned archive repos for reproducible builds; never use rolling repos for final media."
+  },
+  "base_packages": [
+    "base",
+    "base-devel",
+    "systemd",
+    "linux",
+    "linux-firmware",
+    "btrfs-progs",
+    "e2fsprogs",
+    "xfsprogs",
+    "dosfstools",
+    "networkmanager",
+    "gnome",
+    "gnome-control-center",
+    "gdm",
+    "gtk4",
+    "python-gobject",
+    "grub",
+    "efibootmgr",
+    "sudo"
+  ],
+  "excluded_from_final": [
+    "pacman",
+    "base-devel",
+    "debug package sets",
+    "builder-only development headers"
+  ]
+}

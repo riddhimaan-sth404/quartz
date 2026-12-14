@@ -1,0 +1,16 @@
+[Unit]
+Description=Quartz T2 Narrow Privileged Helper
+After=quartz-t1-policy.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/quartz-t2-helper
+User=root
+Group=root
+RuntimeDirectory=quartz-t2
+RuntimeDirectoryMode=0755
+UMask=0077
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target

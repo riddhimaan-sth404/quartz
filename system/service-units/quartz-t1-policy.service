@@ -1,0 +1,22 @@
+[Unit]
+Description=Quartz T1 Policy & Capability Signing Service
+Before=quartzd.service quartz-t2-helper.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/quartz-t1-policy
+ExecStartPost=/bin/sh -c 'i=0; while [ $i -lt 50 ]; do [ -S /run/quartz-t1/policy.sock ] && [ -s /etc/quartz/t1-verifying.key ] && exit 0; i=$((i+1)); sleep 0.1; done'
+User=root
+Group=root
+StateDirectory=quartz-t1
+StateDirectoryMode=0700
+RuntimeDirectory=quartz-t1
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

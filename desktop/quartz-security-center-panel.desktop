@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Security Center
+Comment=Review security domains, isolation controls, the audit trail and recovery snapshots
+Exec=/usr/bin/quartz-security-center --embedded --page=settings
+Icon=security-high
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+# GNOME Settings (and the Shell's settings search) discover panels through this
+# category marker. The X-GNOME-*Settings categories place Security Center next
+# to Privacy and System in GNOME's settings search results.
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PrivacySettings;X-GNOME-SystemSettings;
+X-GNOME-UsesNotifications=false
+X-GNOME-Bugzilla-Bugzilla=GNOME
+OnlyShowIn=GNOME;
+Keywords=security;privacy;domain;isolation;audit;snapshot;canary;sandbox;quarantine;firewall;hardening;

@@ -1,0 +1,13 @@
+[Unit]
+Description=Quartz First-Boot Capability Probe (§36.4, §36.5)
+After=local-fs.target
+ConditionPathExists=!/var/lib/quartz/boot-capabilities.json
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '/usr/bin/quartz probe --json > /var/lib/quartz/boot-capabilities.tmp && mv /var/lib/quartz/boot-capabilities.tmp /var/lib/quartz/boot-capabilities.json'
+ExecStart=/usr/bin/python3 /usr/libexec/quartz-apply-choices.py --system
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

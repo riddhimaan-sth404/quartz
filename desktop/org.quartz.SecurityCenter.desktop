@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Security Center
+GenericName=Security & Privacy
+Comment=Review security domains, isolation controls, the audit trail and recovery snapshots
+Exec=/usr/bin/quartz-security-center
+Icon=security-high-symbolic
+Terminal=false
+Categories=System;Security;GTK;GNOME;
+Keywords=security;privacy;domain;isolation;audit;snapshot;canary;sandbox;quarantine;firewall;hardening;
+StartupNotify=true
+OnlyShowIn=GNOME;

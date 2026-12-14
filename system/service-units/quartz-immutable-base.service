@@ -1,0 +1,16 @@
+[Unit]
+Description=Quartz Immutable Base System Guard
+DefaultDependencies=no
+After=local-fs.target
+RequiresMountsFor=/var
+Before=quartzd.service multi-user.target
+ConditionPathExists=/usr/share/quartz/platform.sha256
+ConditionVirtualization=!wsl
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'mkdir -p /var/lib/quartz/store/blobs /var/lib/quartz/store/packages /var/lib/quartz/store/profiles /var/lib/quartz/store/generations /var/lib/quartz/domains; if ! findmnt -n -o OPTIONS /usr | grep -qw ro && ! findmnt -n -o OPTIONS / | grep -qw ro; then mount --bind /usr /usr && mount -o remount,bind,ro /usr; fi'
+
+[Install]
+WantedBy=multi-user.target

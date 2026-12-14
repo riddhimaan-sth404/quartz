@@ -1,0 +1,11 @@
+[package]
+name = "quartz-evaluation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quartz-types.workspace = true
+serde.workspace = true
+uuid.workspace = true

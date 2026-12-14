@@ -1,0 +1,13 @@
+[package]
+name = "quartz-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quartz-types.workspace = true
+quartz-core.workspace = true
+quartz-backend.workspace = true
+serde.workspace = true
+chrono.workspace = true

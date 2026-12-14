@@ -1,0 +1,13 @@
+[Unit]
+Description=Quartz Boot Health Verification
+After=multi-user.target
+ConditionPathExists=/usr/bin/quartz
+ConditionVirtualization=!wsl
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/quartz system mark-boot-verified
+
+[Install]
+WantedBy=multi-user.target

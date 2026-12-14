@@ -1,0 +1,15 @@
+[Unit]
+Description=Start GNOME Display Manager (GDM) from the mounted Quartz desktop profile
+Requires=quartz-desktop-profile.service
+After=quartz-desktop-profile.service dbus.service systemd-logind.service systemd-user-sessions.service
+Wants=dbus.service systemd-logind.service accounts-daemon.service
+ConditionPathExists=/var/lib/quartz/store/profiles/desktop/overlay/usr
+ConditionVirtualization=!wsl
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'ln -sfn /usr/lib/systemd/system/gdm.service /etc/systemd/system/display-manager.service; /usr/bin/systemctl daemon-reload; /usr/bin/systemctl start systemd-user-sessions.service; /usr/bin/systemctl start accounts-daemon.service || true; /usr/bin/systemctl start --no-block gdm.service'
+
+[Install]
+WantedBy=graphical.target

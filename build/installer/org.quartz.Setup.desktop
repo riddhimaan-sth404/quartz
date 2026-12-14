@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Apply Quartz Setup Choices
+Exec=/usr/bin/python3 /usr/libexec/quartz-apply-choices.py --user
+OnlyShowIn=GNOME;
+Terminal=false

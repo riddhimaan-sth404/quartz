@@ -1,0 +1,19 @@
+[package]
+name = "quartz-privileged-helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "quartz-t2-helper"
+path = "src/main.rs"
+
+[dependencies]
+quartz-types.workspace = true
+quartz-core.workspace = true
+quartz-policy.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

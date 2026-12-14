@@ -1,0 +1,33 @@
+[distro]
+id = "quartz"
+name = "Quartz"
+version = "0.1.0-alpha.0"
+target_arch = "x86_64-unknown-linux-gnu"
+init_system = "systemd"
+
+[bootstrap]
+mode = "quartz-arch-root"
+source_manifest = "quartz-base-manifest.json"
+stage_runner = "build-quartz-arch-root.sh"
+mirror_policy = "date-pinned archive repos"
+
+[kernel]
+version = "7.1.8"
+archive_sha256 = "ff01dcb449279d5b4cfccdb01fee639cf5ff1803f1749a77844dd33915422c49"
+required_configs = [
+    "VIRTIO", "VIRTIO_PCI", "VIRTIO_BLK", "EXT4_FS", "DEVTMPFS",
+    "DEVTMPFS_MOUNT", "CGROUPS", "MEMCG", "CGROUP_PIDS", "NAMESPACES",
+    "USER_NS", "PID_NS", "NET_NS", "IPC_NS", "UTS_NS", "SECCOMP",
+    "SECURITY", "SECURITY_LANDLOCK", "NF_TABLES", "BTRFS_FS", "OVERLAY_FS",
+]
+
+[toolchain]
+binutils = "2.47"
+gcc = "16.2.0"
+glibc = "2.44"
+rust = "1.98.1"
+
+[base_system]
+systemd = "261.2"
+util_linux = "2.42.2"
+iproute2 = "7.1.0"

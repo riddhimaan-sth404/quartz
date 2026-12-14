@@ -1,0 +1,27 @@
+[package]
+name = "quartzd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "quartzd"
+path = "src/main.rs"
+
+[dependencies]
+quartz-types.workspace = true
+quartz-core.workspace = true
+quartz-identity.workspace = true
+quartz-audit.workspace = true
+quartz-policy.workspace = true
+quartz-backend.workspace = true
+quartz-linux-backend.workspace = true
+quartz-domain.workspace = true
+quartz-resource.workspace = true
+quartz-store.workspace = true
+quartz-api.workspace = true
+quartz-privileged-helpers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

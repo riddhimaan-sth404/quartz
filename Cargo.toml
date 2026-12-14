@@ -1,0 +1,155 @@
+[workspace]
+resolver = "2"
+members = [
+    # Foundational (§31)
+    "crates/foundational/quartz-types",
+    "crates/foundational/quartz-core",
+    "crates/foundational/quartz-identity",
+
+    # Platform (§31)
+    "crates/platform/quartz-audit",
+    "crates/platform/quartz-policy",
+    "crates/platform/quartz-backend",
+    "crates/platform/quartz-domain",
+    "crates/platform/quartz-resource",
+    "crates/platform/quartz-store",
+    "crates/platform/quartz-api",
+    "crates/platform/quartz-workspace",
+    "crates/platform/quartz-artifact",
+    "crates/platform/quartz-package",
+    "crates/platform/quartz-pkgmgr",
+    "crates/platform/quartz-state",
+    "crates/platform/quartz-generation",
+    "crates/platform/quartz-transaction",
+    "crates/platform/quartz-recovery",
+
+    # Runtime Core (§31, Phase 6)
+    "crates/runtime-core/quartz-architecture",
+    "crates/runtime-core/quartz-compiler",
+    "crates/runtime-core/quartz-capabilities",
+    "crates/runtime-core/quartz-spawn",
+    "crates/runtime-core/quartz-kernel",
+
+    # Intelligence (§31, Phase 7)
+    "crates/intelligence/quartz-llm",
+    "crates/intelligence/quartz-context",
+    "crates/intelligence/quartz-memory",
+    "crates/intelligence/quartz-semantic",
+    "crates/intelligence/quartz-web",
+    "crates/intelligence/quartz-tools",
+    "crates/intelligence/quartz-transport",
+    "crates/intelligence/quartz-harness",
+
+    # Verification, Delegation & Evolution (§31, Phases 8-9)
+    "crates/verification-evolution/quartz-org",
+    "crates/verification-evolution/quartz-evidence",
+    "crates/verification-evolution/quartz-critique",
+    "crates/verification-evolution/quartz-reputation",
+    "crates/verification-evolution/quartz-verification",
+    "crates/verification-evolution/quartz-evaluation",
+    "crates/verification-evolution/quartz-counterfactual",
+    "crates/verification-evolution/quartz-experiment",
+    "crates/verification-evolution/quartz-evolution",
+
+    # Desktop & Release/Build (§31, Phases 10-12)
+    "desktop/quartz-desktop",
+    "build/quartz-release",
+
+    # System (§31)
+    "system/quartzd",
+    "system/privileged-helpers",
+    "system/linux-backend",
+
+    # CLI (§31)
+    "cli/quartz-cli",
+
+    # Integration & Invariant Tests (§31, §35, §56)
+    "tests/invariants",
+]
+exclude = ["build/quartz-installer"]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/riddhimaan-sth404/quartz"
+rust-version = "1.98"
+
+[workspace.dependencies]
+# Serialization & Schema
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Cryptography & Hashing (SHA-256, HMAC/Ed25519 for capability tokens & audit chains)
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+rand = "0.8"
+
+# Identifiers & Time
+uuid = { version = "1.11", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Storage (SQLite with WAL, bundled for reproducible builds)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Async & CLI & Errors
+tokio = { version = "1.43", features = ["full"] }
+clap = { version = "4.5", features = ["derive"] }
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Testing
+proptest = "1.6"
+
+# Linux syscalls (SO_PEERCRED, pidfd, unshare)
+libc = "0.2"
+
+# Internal workspace crates
+quartz-types = { path = "crates/foundational/quartz-types" }
+quartz-core = { path = "crates/foundational/quartz-core" }
+quartz-identity = { path = "crates/foundational/quartz-identity" }
+quartz-audit = { path = "crates/platform/quartz-audit" }
+quartz-policy = { path = "crates/platform/quartz-policy" }
+quartz-backend = { path = "crates/platform/quartz-backend" }
+quartz-domain = { path = "crates/platform/quartz-domain" }
+quartz-resource = { path = "crates/platform/quartz-resource" }
+quartz-store = { path = "crates/platform/quartz-store" }
+quartz-api = { path = "crates/platform/quartz-api" }
+quartz-workspace = { path = "crates/platform/quartz-workspace" }
+quartz-artifact = { path = "crates/platform/quartz-artifact" }
+quartz-package = { path = "crates/platform/quartz-package" }
+quartz-pkgmgr = { path = "crates/platform/quartz-pkgmgr" }
+quartz-state = { path = "crates/platform/quartz-state" }
+quartz-generation = { path = "crates/platform/quartz-generation" }
+quartz-transaction = { path = "crates/platform/quartz-transaction" }
+quartz-recovery = { path = "crates/platform/quartz-recovery" }
+quartz-architecture = { path = "crates/runtime-core/quartz-architecture" }
+quartz-compiler = { path = "crates/runtime-core/quartz-compiler" }
+quartz-capabilities = { path = "crates/runtime-core/quartz-capabilities" }
+quartz-spawn = { path = "crates/runtime-core/quartz-spawn" }
+quartz-kernel = { path = "crates/runtime-core/quartz-kernel" }
+quartz-llm = { path = "crates/intelligence/quartz-llm" }
+quartz-context = { path = "crates/intelligence/quartz-context" }
+quartz-memory = { path = "crates/intelligence/quartz-memory" }
+quartz-semantic = { path = "crates/intelligence/quartz-semantic" }
+quartz-web = { path = "crates/intelligence/quartz-web" }
+quartz-tools = { path = "crates/intelligence/quartz-tools" }
+quartz-transport = { path = "crates/intelligence/quartz-transport" }
+quartz-harness = { path = "crates/intelligence/quartz-harness" }
+quartz-org = { path = "crates/verification-evolution/quartz-org" }
+quartz-evidence = { path = "crates/verification-evolution/quartz-evidence" }
+quartz-critique = { path = "crates/verification-evolution/quartz-critique" }
+quartz-reputation = { path = "crates/verification-evolution/quartz-reputation" }
+quartz-verification = { path = "crates/verification-evolution/quartz-verification" }
+quartz-evaluation = { path = "crates/verification-evolution/quartz-evaluation" }
+quartz-counterfactual = { path = "crates/verification-evolution/quartz-counterfactual" }
+quartz-experiment = { path = "crates/verification-evolution/quartz-experiment" }
+quartz-evolution = { path = "crates/verification-evolution/quartz-evolution" }
+quartz-desktop = { path = "desktop/quartz-desktop" }
+quartz-release = { path = "build/quartz-release" }
+quartz-linux-backend = { path = "system/linux-backend" }
+quartz-privileged-helpers = { path = "system/privileged-helpers" }
+quartzd = { path = "system/quartzd" }

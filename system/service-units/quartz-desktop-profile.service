@@ -1,0 +1,18 @@
+[Unit]
+Description=Quartz Immutable Desktop Profile Overlay
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-sysusers.service systemd-tmpfiles-setup.service sysinit.target
+ConditionPathExists=/var/lib/quartz/store/profiles/desktop/overlay/usr
+ConditionVirtualization=!wsl
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'mkdir -p /var/lib/quartz/store/profiles/desktop/etc-upper /var/lib/quartz/store/profiles/desktop/etc-work; mount -t overlay overlay -o lowerdir=/var/lib/quartz/store/profiles/desktop/overlay/usr:/usr /usr; if [ -d /var/lib/quartz/store/profiles/desktop/overlay/etc ]; then mount -t overlay overlay -o lowerdir=/etc:/var/lib/quartz/store/profiles/desktop/overlay/etc,upperdir=/var/lib/quartz/store/profiles/desktop/etc-upper,workdir=/var/lib/quartz/store/profiles/desktop/etc-work /etc; fi; /sbin/ldconfig'
+ExecStart=/usr/bin/systemd-sysusers
+ExecStart=/bin/sh -c '/usr/bin/systemd-tmpfiles --create dbus.conf polkit-tmpfiles.conf x11.conf || true'
+ExecStart=/bin/sh -c 'if id gdm >/dev/null 2>&1; then mkdir -p /var/lib/gdm /run/gdm; chown -R gdm:gdm /var/lib/gdm /run/gdm; fi'
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,7 @@
+{
+  "uuid": "quartz-controls@quartz.os",
+  "name": "Quartz Controls",
+  "description": "Power profiles, CPU governor/boost tuning, Night Light schedule, and quick desktop tweaks in the top bar.",
+  "shell-version": ["47", "48", "49", "50", "51"],
+  "version": 1
+}

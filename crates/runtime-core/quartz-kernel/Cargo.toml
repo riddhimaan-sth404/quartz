@@ -1,0 +1,17 @@
+[package]
+name = "quartz-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quartz-types.workspace = true
+quartz-compiler.workspace = true
+quartz-capabilities.workspace = true
+quartz-audit.workspace = true
+quartz-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true

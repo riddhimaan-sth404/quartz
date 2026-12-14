@@ -1,0 +1,33 @@
+# Rust build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Disk & ISO build artifacts
+*.iso
+*.iso.partial
+*.vdi
+*.img
+
+# SQLite WAL & runtime databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs, temp files, and editor state
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+Quartz.md

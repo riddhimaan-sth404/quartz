@@ -1,0 +1,28 @@
+[package]
+name = "quartz-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "quartz"
+path = "src/main.rs"
+
+[dependencies]
+quartz-types.workspace = true
+quartz-backend.workspace = true
+quartz-domain.workspace = true
+quartz-linux-backend.workspace = true
+quartz-resource.workspace = true
+quartz-policy.workspace = true
+quartz-package.workspace = true
+quartz-pkgmgr.workspace = true
+quartz-audit.workspace = true
+quartz-store.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+quartz-api.workspace = true
+quartz-release.workspace = true
+chrono.workspace = true
+serde.workspace = true

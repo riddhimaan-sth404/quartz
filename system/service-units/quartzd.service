@@ -1,0 +1,25 @@
+[Unit]
+Description=Quartz local platform diagnostics
+After=local-fs.target quartz-t1-policy.service quartz-t2-helper.service
+Wants=quartz-t1-policy.service quartz-t2-helper.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/quartzd
+DynamicUser=yes
+Environment=QUARTZ_REQUIRE_T2_SOCKET=1
+RuntimeDirectory=quartz
+RuntimeDirectoryMode=0755
+StateDirectory=quartz-platform
+StateDirectoryMode=0755
+UMask=0022
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

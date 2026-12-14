@@ -1,0 +1,21 @@
+{
+  "enabled": false,
+  "distribution": "Quartz",
+  "version": "1",
+  "hostname": "quartz",
+  "username": "quartz",
+  "disk": "first",
+  "filesystem": "btrfs",
+  "format_root": true,
+  "format_esp": true,
+  "format_home": false,
+  "tier": "standard",
+  "scheme": "prefer-dark",
+  "accent": "blue",
+  "wallpaper": "midnight",
+  "snapshots": true,
+  "time_zone": "UTC",
+  "locale": "en_US.UTF-8",
+  "keyboard_layout": "us",
+  "destructive_confirmation": true
+}
