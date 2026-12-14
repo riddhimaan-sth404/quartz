@@ -1705,7 +1705,7 @@ mod tests {
                     command: python.to_path_buf(),
                     args: vec![
                         "-c".into(),
-                        "import mmap; m = mmap.mmap(-1, 96 * 1024 * 1024)\\nfor i in range(0, 96 * 1024 * 1024, 4096): m[i] = 1".into(),
+                        "import mmap; m = mmap.mmap(-1, 96 * 1024 * 1024)\nfor i in range(0, 96 * 1024 * 1024, 4096): m[i] = 1".into(),
                     ],
                 },
                 Some(512 * 1024 * 1024),
