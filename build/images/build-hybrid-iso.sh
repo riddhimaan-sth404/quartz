@@ -146,7 +146,14 @@ install -Dm755 "$repo/build/installer/unattended-profile.json" "$iso/setup/unatt
 # Set QUARTZ_NETINSTALL=1 to strip it and download the desktop at install time.
 netinstall=${QUARTZ_NETINSTALL:-0}
 export_flags=(--omit-kernel)
-du_excludes=(--exclude=./sources --exclude=./quartz-build --exclude=./tools)
+du_excludes=(
+    --exclude=./sources --exclude=./quartz-build --exclude=./tools
+    --exclude='./var/cache/pacman/pkg/*' --exclude='./var/lib/pacman/sync/*'
+    --exclude=./usr/lib/gcc --exclude=./usr/lib/guile
+    --exclude='./usr/lib/libwebkit2gtk-4.1*' --exclude='./usr/lib/libjavascriptcoregtk-4.1*'
+    --exclude='./usr/lib/webkit2gtk-4.1'
+    --exclude='./usr/share/locale/[a-df-z]*' --exclude='./usr/share/locale/e[a-mo-z]*'
+)
 if [[ $netinstall == 1 ]]; then
     export_flags+=(--omit-store)
     du_excludes+=(

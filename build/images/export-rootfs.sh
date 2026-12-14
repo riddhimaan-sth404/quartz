@@ -45,5 +45,10 @@ exec tar -C "$root" --one-file-system "${owner_flags[@]}" --xattrs --acls \
     --exclude=./sources --exclude=./quartz-build --exclude=./tools --exclude='./dev/*' \
     --exclude='./proc/*' --exclude='./sys/*' --exclude='./run/*' --exclude='./tmp/*' \
     --exclude='./var/tmp/*' --exclude='./var/cache/pacman/pkg/*' \
+    --exclude='./var/lib/pacman/sync/*' \
+    --exclude=./usr/lib/gcc --exclude=./usr/lib/guile \
+    --exclude='./usr/lib/libwebkit2gtk-4.1*' --exclude='./usr/lib/libjavascriptcoregtk-4.1*' \
+    --exclude='./usr/lib/webkit2gtk-4.1' \
+    --exclude='./usr/share/locale/[a-df-z]*' --exclude='./usr/share/locale/e[a-mo-z]*' \
     --exclude=./etc/machine-id --exclude=./var/lib/dbus/machine-id \
     --exclude=./var/lib/systemd/random-seed -cf - .
