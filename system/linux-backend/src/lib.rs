@@ -37,16 +37,39 @@ struct LinuxDomainEntry {
     last_canary: Option<CanaryReport>,
 }
 
+/// Native Linux Domain enforcement backend.
+///
+/// Cgroup ownership: in production, `quartz.slice` / `quartz-t2-helper` provisions
+/// `/sys/fs/cgroup/quartz.slice/domain-{id}`. For rootless acceptance testing under a
+/// delegated user cgroup subtree, override via `QUARTZ_CGROUP_ROOT` or
+/// `LinuxDomainBackend::with_cgroup_root`.
 #[derive(Debug, Clone)]
 pub struct LinuxDomainBackend {
     domains: Arc<Mutex<HashMap<DomainId, LinuxDomainEntry>>>,
+    cgroup_root: PathBuf,
 }
 
 impl LinuxDomainBackend {
     pub fn new() -> Self {
+        let cgroup_root = std::env::var_os("QUARTZ_CGROUP_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/quartz.slice"));
+        Self::with_cgroup_root(cgroup_root)
+    }
+
+    pub fn with_cgroup_root(cgroup_root: PathBuf) -> Self {
         Self {
             domains: Arc::new(Mutex::new(HashMap::new())),
+            cgroup_root,
         }
+    }
+
+    pub fn cgroup_root(&self) -> &std::path::Path {
+        &self.cgroup_root
+    }
+
+    fn domain_cgroup_dir(&self, id: DomainId) -> PathBuf {
+        self.cgroup_root.join(format!("domain-{id}"))
     }
 
     #[cfg(target_os = "linux")]
@@ -588,43 +611,44 @@ unsafe fn apply_child_isolation(
 
 #[cfg(target_os = "linux")]
 fn configure_domain_cgroup(
+    cgroup_root: &std::path::Path,
     id: DomainId,
     cpu_millicores: u32,
     memory_bytes: u64,
     allow_degraded: bool,
 ) -> QuartzResult<Option<std::ffi::CString>> {
-    let cgroup_dir = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
-    let cgroup_procs = format!("{cgroup_dir}/cgroup.procs");
-    if std::path::Path::new(&cgroup_procs).exists() {
+    let cgroup_dir = cgroup_root.join(format!("domain-{id}"));
+    let cgroup_procs = cgroup_dir.join("cgroup.procs");
+    if cgroup_procs.exists() {
         if cpu_millicores > 0 {
-            let cpu_max_path = format!("{cgroup_dir}/cpu.max");
+            let cpu_max_path = cgroup_dir.join("cpu.max");
             let quota_us = (cpu_millicores as u64) * 100;
             std::fs::write(&cpu_max_path, format!("{quota_us} 100000")).map_err(|e| {
                 QuartzError::new(
                     ErrorClass::ResourceUnavailable,
-                    format!("failed to set cgroup cpu.max at {cpu_max_path}: {e}"),
+                    format!("failed to set cgroup cpu.max at {}: {e}", cpu_max_path.display()),
                 )
             })?;
         }
         if memory_bytes > 0 {
-            let mem_max_path = format!("{cgroup_dir}/memory.max");
+            let mem_max_path = cgroup_dir.join("memory.max");
             std::fs::write(&mem_max_path, memory_bytes.to_string()).map_err(|e| {
                 QuartzError::new(
                     ErrorClass::ResourceUnavailable,
-                    format!("failed to set cgroup memory.max at {mem_max_path}: {e}"),
+                    format!("failed to set cgroup memory.max at {}: {e}", mem_max_path.display()),
                 )
             })?;
         }
-        let pids_max_path = format!("{cgroup_dir}/pids.max");
-        if std::path::Path::new(&pids_max_path).exists() {
+        let pids_max_path = cgroup_dir.join("pids.max");
+        if pids_max_path.exists() {
             std::fs::write(&pids_max_path, "128").map_err(|e| {
                 QuartzError::new(
                     ErrorClass::ResourceUnavailable,
-                    format!("failed to set cgroup pids.max at {pids_max_path}: {e}"),
+                    format!("failed to set cgroup pids.max at {}: {e}", pids_max_path.display()),
                 )
             })?;
         }
-        let cstr = std::ffi::CString::new(cgroup_procs.as_str()).map_err(|e| {
+        let cstr = std::ffi::CString::new(cgroup_procs.to_string_lossy().as_bytes()).map_err(|e| {
             QuartzError::new(
                 ErrorClass::InvalidInput,
                 format!("invalid cgroup path: {e}"),
@@ -634,7 +658,10 @@ fn configure_domain_cgroup(
     } else if !allow_degraded {
         Err(QuartzError::new(
             ErrorClass::SecurityProfileUnsatisfied,
-            format!("domain cgroup missing at {cgroup_procs} for non-degraded domain"),
+            format!(
+                "domain cgroup missing at {} for non-degraded domain",
+                cgroup_procs.display()
+            ),
         ))
     } else {
         Ok(None)
@@ -741,7 +768,7 @@ fn verify_host_side_isolation(
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
+fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Path) -> CanaryReport {
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
@@ -815,6 +842,7 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
     let isolate_netns = matches!(spec.network_mode, NetworkMode::DefaultDeny);
     let writable_paths: Vec<std::ffi::CString> = Vec::new();
     let cgroup_procs_cstr = match configure_domain_cgroup(
+        cgroup_root,
         id,
         cpu_millicores,
         memory_bytes,
@@ -943,7 +971,7 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
+fn run_linux_canary(id: DomainId, spec: &DomainSpec, _cgroup_root: &std::path::Path) -> CanaryReport {
     CanaryReport {
         canary_version: "v0.1-linux-base".into(),
         domain_id: id,
@@ -1014,6 +1042,17 @@ impl DomainBackend for LinuxDomainBackend {
             ));
         }
 
+        let cg_dir = self.domain_cgroup_dir(id);
+        if self.cgroup_root.exists()
+            && let Err(e) = std::fs::create_dir_all(&cg_dir)
+            && !spec.allow_degraded
+        {
+            return Err(QuartzError::new(
+                ErrorClass::SecurityProfileUnsatisfied,
+                format!("failed to provision domain cgroup at {}: {e}", cg_dir.display()),
+            ));
+        }
+
         let runtime_dir = {
             let dir = PathBuf::from(format!("/run/quartz/domains/{id}"));
             if std::fs::create_dir_all(&dir).is_ok() {
@@ -1053,7 +1092,7 @@ impl DomainBackend for LinuxDomainBackend {
             QuartzError::new(ErrorClass::ObjectNotFound, format!("domain {id} not found"))
         })?;
 
-        let report = run_linux_canary(id, &entry.spec);
+        let report = run_linux_canary(id, &entry.spec, &self.cgroup_root);
         entry.last_canary = Some(report.clone());
         Ok(report)
     }
@@ -1067,7 +1106,7 @@ impl DomainBackend for LinuxDomainBackend {
         let report = entry
             .last_canary
             .clone()
-            .unwrap_or_else(|| run_linux_canary(id, &entry.spec));
+            .unwrap_or_else(|| run_linux_canary(id, &entry.spec, &self.cgroup_root));
         if !report.passed {
             return Err(QuartzError::new(
                 ErrorClass::SecurityProfileUnsatisfied,
@@ -1095,6 +1134,7 @@ impl DomainBackend for LinuxDomainBackend {
                 )
             })?;
             let cgroup_procs_cstr = configure_domain_cgroup(
+                &self.cgroup_root,
                 id,
                 cpu_millicores,
                 memory_bytes,
@@ -1168,7 +1208,7 @@ impl DomainBackend for LinuxDomainBackend {
         })?;
         #[cfg(target_os = "linux")]
         {
-            let freeze_path = format!("/sys/fs/cgroup/quartz.slice/domain-{id}/cgroup.freeze");
+            let freeze_path = self.domain_cgroup_dir(id).join("cgroup.freeze");
             if std::fs::write(&freeze_path, "1").is_err() {
                 for child in entry.children.values() {
                     let _ = Command::new("kill")
@@ -1188,7 +1228,7 @@ impl DomainBackend for LinuxDomainBackend {
         })?;
         #[cfg(target_os = "linux")]
         {
-            let freeze_path = format!("/sys/fs/cgroup/quartz.slice/domain-{id}/cgroup.freeze");
+            let freeze_path = self.domain_cgroup_dir(id).join("cgroup.freeze");
             if std::fs::write(&freeze_path, "0").is_err() {
                 for child in entry.children.values() {
                     let _ = Command::new("kill")
@@ -1229,6 +1269,10 @@ impl DomainBackend for LinuxDomainBackend {
         {
             residuals.push(dir.display().to_string());
         }
+        let cg_dir = self.domain_cgroup_dir(id);
+        if cg_dir.exists() && std::fs::remove_dir(&cg_dir).is_err() {
+            residuals.push(cg_dir.display().to_string());
+        }
         Ok(residuals)
     }
 
@@ -1244,8 +1288,8 @@ impl DomainBackend for LinuxDomainBackend {
         let mut pids_current = entry.children.len() as u32;
         #[cfg(target_os = "linux")]
         {
-            let cg_base = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
-            if let Ok(mem_s) = std::fs::read_to_string(format!("{cg_base}/memory.current"))
+            let cg_base = self.domain_cgroup_dir(id);
+            if let Ok(mem_s) = std::fs::read_to_string(cg_base.join("memory.current"))
                 && let Ok(v) = mem_s.trim().parse::<u64>()
             {
                 memory_current_bytes = v;
@@ -1259,7 +1303,7 @@ impl DomainBackend for LinuxDomainBackend {
                     }
                 }
             }
-            if let Ok(cpu_s) = std::fs::read_to_string(format!("{cg_base}/cpu.stat")) {
+            if let Ok(cpu_s) = std::fs::read_to_string(cg_base.join("cpu.stat")) {
                 for line in cpu_s.lines() {
                     if let Some(rest) = line.strip_prefix("usage_usec ")
                         && let Ok(us) = rest.trim().parse::<u64>()
@@ -1268,7 +1312,7 @@ impl DomainBackend for LinuxDomainBackend {
                     }
                 }
             }
-            if let Ok(pids_s) = std::fs::read_to_string(format!("{cg_base}/pids.current"))
+            if let Ok(pids_s) = std::fs::read_to_string(cg_base.join("pids.current"))
                 && let Ok(p) = pids_s.trim().parse::<u32>()
             {
                 pids_current = p;
@@ -1415,8 +1459,8 @@ mod tests {
             .create_domain(id, &spec, ObjectGeneration::INITIAL)
             .unwrap();
         let canary = backend.prepare_domain(id).unwrap();
-        let cgroup_procs = format!("/sys/fs/cgroup/quartz.slice/domain-{id}/cgroup.procs");
-        if !std::path::Path::new(&cgroup_procs).exists() {
+        let cgroup_procs = backend.domain_cgroup_dir(id).join("cgroup.procs");
+        if !cgroup_procs.exists() {
             assert!(!canary.passed, "canary must fail closed without cgroup when allow_degraded=false");
             let err = backend
                 .start_execution(
@@ -1431,5 +1475,136 @@ mod tests {
             assert_eq!(err.class, ErrorClass::SecurityProfileUnsatisfied);
         }
         let _ = backend.destroy_domain(id).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn strict_cgroup_and_resource_enforcement_acceptance() {
+        // Provision a delegated user cgroup v2 subtree if available (or QUARTZ_CGROUP_ROOT).
+        let delegated_root = if let Some(env_root) = std::env::var_os("QUARTZ_CGROUP_ROOT") {
+            let p = PathBuf::from(env_root);
+            if p.exists() { Some((p, false)) } else { None }
+        } else {
+            std::fs::read_to_string("/proc/self/cgroup")
+                .ok()
+                .and_then(|s| s.lines().next().and_then(|l| l.split(':').nth(2)).map(str::to_owned))
+                .and_then(|rel| {
+                    let rel_path = std::path::Path::new(rel.trim_start_matches('/'));
+                    let parent = rel_path.parent()?;
+                    let slice = PathBuf::from("/sys/fs/cgroup")
+                        .join(parent)
+                        .join(format!("quartz-test-{}.slice", std::process::id()));
+                    std::fs::create_dir_all(&slice).ok()?;
+                    let _ = std::fs::write(slice.join("cgroup.subtree_control"), "+cpu +memory +pids");
+                    Some((slice, true))
+                })
+        };
+
+        let Some((cg_root, cleanup_root)) = delegated_root else {
+            return;
+        };
+
+        let backend = LinuxDomainBackend::with_cgroup_root(cg_root.clone());
+        let id = DomainId::new();
+        let spec = DomainSpec {
+            owner: PrincipalId::new(),
+            label: "strict-cgroup-acceptance".into(),
+            requested_tier: SecurityTier::Standard,
+            allow_degraded: false,
+            budget: ResourceBudget {
+                cpu_millicores: 250,
+                memory_bytes: 64 * 1024 * 1024,
+                ..ResourceBudget::default()
+            },
+            network_mode: NetworkMode::DefaultDeny,
+            writable_workspaces: Vec::new(),
+        };
+        backend
+            .create_domain(id, &spec, ObjectGeneration::INITIAL)
+            .unwrap();
+
+        // Strict canary must pass and verify grandchild cgroup membership from the host.
+        let canary = backend.prepare_domain(id).unwrap();
+        assert!(canary.passed, "strict canary failed: {}", canary.details);
+        assert!(
+            canary.details.contains("host_gc_cgroup=ok"),
+            "missing host grandchild cgroup check: {}",
+            canary.details
+        );
+
+        let cg_dir = cg_root.join(format!("domain-{id}"));
+        assert_eq!(
+            std::fs::read_to_string(cg_dir.join("cpu.max")).unwrap().trim(),
+            "25000 100000"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cg_dir.join("memory.max")).unwrap().trim(),
+            (64 * 1024 * 1024).to_string()
+        );
+        assert_eq!(
+            std::fs::read_to_string(cg_dir.join("pids.max")).unwrap().trim(),
+            "128"
+        );
+
+        // Start a real workload and verify the grandchild PID is in domain-{id}/cgroup.procs.
+        let exec_id = ExecutionId::new();
+        backend
+            .start_execution(
+                id,
+                &ExecutionSpec {
+                    execution_id: exec_id,
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), "sleep 2".into()],
+                },
+            )
+            .unwrap();
+
+        let reaper_pid = {
+            let domains = backend.domains.lock().unwrap();
+            domains.get(&id).unwrap().children.get(&exec_id).unwrap().id()
+        };
+        let children = std::fs::read_to_string(format!("/proc/{reaper_pid}/task/{reaper_pid}/children")).unwrap();
+        let gc_pid = children.split_whitespace().next().expect("grandchild workload pid");
+        let gc_cg = std::fs::read_to_string(format!("/proc/{gc_pid}/cgroup")).unwrap();
+        assert!(
+            gc_cg.contains(&format!("domain-{id}")),
+            "workload PID {gc_pid} not in domain-{id}: {gc_cg}"
+        );
+        let metrics = backend.collect_metrics(id).unwrap();
+        assert!(metrics.pids_current >= 1);
+
+        backend.terminate_execution(id, exec_id).unwrap();
+        assert_eq!(backend.inspect_domain(id).unwrap().active_pids, 0);
+
+        // Enforce pids.max=2 on a running domain workload trying to spawn extra processes.
+        let fork_exec = ExecutionId::new();
+        backend
+            .start_execution(
+                id,
+                &ExecutionSpec {
+                    execution_id: fork_exec,
+                    command: "/bin/sh".into(),
+                    args: vec![
+                        "-c".into(),
+                        "sleep 0.15; sleep 0.2 & sleep 0.2 & sleep 0.2 & wait".into(),
+                    ],
+                },
+            )
+            .unwrap();
+        std::fs::write(cg_dir.join("pids.max"), "2").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        backend.terminate_execution(id, fork_exec).unwrap();
+        let pids_events = std::fs::read_to_string(cg_dir.join("pids.events")).unwrap_or_default();
+        assert!(
+            pids_events.contains("max ") && !pids_events.contains("max 0"),
+            "expected pids.max enforcement in pids.events, got: {pids_events}"
+        );
+
+        let residuals = backend.destroy_domain(id).unwrap();
+        assert!(residuals.is_empty(), "residuals: {residuals:?}");
+        assert!(!cg_dir.exists(), "cgroup dir should be cleaned up");
+        if cleanup_root {
+            let _ = std::fs::remove_dir(&cg_root);
+        }
     }
 }

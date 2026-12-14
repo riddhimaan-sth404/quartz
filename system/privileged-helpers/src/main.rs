@@ -297,10 +297,13 @@ fn restore_domain_state(
 #[cfg(target_os = "linux")]
 fn execute_t2_operation(bundle: &T2PolicyBundle) -> T2Response {
     use std::path::PathBuf;
-    let cgroup_dir = PathBuf::from(format!(
-        "/sys/fs/cgroup/quartz.slice/domain-{}",
-        bundle.domain_id
-    ));
+    let cgroup_root = std::env::var_os("QUARTZ_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/quartz.slice"));
+    let domains_root = std::env::var_os("QUARTZ_DOMAINS_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/quartz/domains"));
+    let cgroup_dir = cgroup_root.join(format!("domain-{}", bundle.domain_id));
     match &bundle.operation {
         T2Operation::Probe => {
             let cgroups_v2 = std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
@@ -485,7 +488,7 @@ fn execute_t2_operation(bundle: &T2PolicyBundle) -> T2Response {
             if label.is_empty() || label.contains('/') || label.contains("..") {
                 return T2Response::err("invalid_input", "unsafe snapshot label");
             }
-            let dom_root = PathBuf::from(format!("/var/lib/quartz/domains/{}", bundle.domain_id));
+            let dom_root = domains_root.join(bundle.domain_id.to_string());
             let state_dir = dom_root.join("state");
             let snap_dir = dom_root.join("snapshots").join(label);
             let freeze_file = cgroup_dir.join("cgroup.freeze");
@@ -716,6 +719,59 @@ mod tests {
         .unwrap_err();
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(blocked.0, "partial_failure");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn t1_signed_restore_domain_end_to_end() {
+        let signing = SigningKey::from_bytes(&[11u8; 32]);
+        let verifying = signing.verifying_key();
+        let domain_id = DomainId::new();
+
+        let base = std::env::temp_dir().join(format!(
+            "quartz-t2-e2e-restore-{}-{}",
+            std::process::id(),
+            domain_id
+        ));
+        let dom_dir = base.join(domain_id.to_string());
+        let snap_dir = dom_dir.join("snapshots/snap-ok");
+        let state_dir = dom_dir.join("state");
+        std::fs::create_dir_all(&snap_dir).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(snap_dir.join("config.toml"), b"mode = \"strict\"\n").unwrap();
+        std::fs::write(state_dir.join("config.toml"), b"mode = \"PWNED!\"\n").unwrap();
+
+        let bundle = T2PolicyBundle {
+            api_version: ApiVersion::CURRENT,
+            domain_id,
+            generation: ObjectGeneration::INITIAL,
+            operation: T2Operation::RestoreDomain {
+                label: "snap-ok".into(),
+            },
+        };
+        let canonical = serde_json::to_vec(&bundle).unwrap();
+        let sig = signing.sign(&canonical);
+        let req = T1SignedBundleRequest {
+            bundle,
+            signature_hex: hex::encode(sig.to_bytes()),
+        };
+        let raw = serde_json::to_vec(&req).unwrap();
+
+        // Point QUARTZ_DOMAINS_ROOT to our temp dir for the T2 dispatch call.
+        unsafe {
+            std::env::set_var("QUARTZ_DOMAINS_ROOT", &base);
+        }
+        let resp = verify_and_dispatch(&raw, Some(&verifying));
+        unsafe {
+            std::env::remove_var("QUARTZ_DOMAINS_ROOT");
+        }
+        assert!(resp.ok, "expected T1-signed RestoreDomain to succeed: {resp:?}");
+        assert_eq!(
+            std::fs::read(state_dir.join("config.toml")).unwrap(),
+            b"mode = \"strict\"\n"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
