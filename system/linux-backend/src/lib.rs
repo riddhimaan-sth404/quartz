@@ -729,7 +729,34 @@ fn configure_domain_cgroup(
             })?;
             let swap_max_path = cgroup_dir.join("memory.swap.max");
             if swap_max_path.exists() {
-                let _ = std::fs::write(&swap_max_path, "0");
+                std::fs::write(&swap_max_path, "0").map_err(|e| {
+                    QuartzError::new(
+                        ErrorClass::ResourceUnavailable,
+                        format!(
+                            "failed to disable cgroup swap at {}: {e}",
+                            swap_max_path.display()
+                        ),
+                    )
+                })?;
+                let configured_swap = std::fs::read_to_string(&swap_max_path).map_err(|e| {
+                    QuartzError::new(
+                        ErrorClass::ResourceUnavailable,
+                        format!(
+                            "failed to verify cgroup swap limit at {}: {e}",
+                            swap_max_path.display()
+                        ),
+                    )
+                })?;
+                if configured_swap.trim() != "0" {
+                    return Err(QuartzError::new(
+                        ErrorClass::SecurityProfileUnsatisfied,
+                        format!(
+                            "cgroup swap limit was not applied at {}: expected 0, got {:?}",
+                            swap_max_path.display(),
+                            configured_swap.trim()
+                        ),
+                    ));
+                }
             }
         }
         let pids_max_path = cgroup_dir.join("pids.max");
@@ -1649,49 +1676,65 @@ mod tests {
 
         // Enforce cgroup memory.max (64 MiB) independently of RLIMIT_AS:
         // raise RLIMIT_AS to 512 MiB so mmap succeeds, then touch pages up to 96 MiB
-        // to trigger kernel cgroup OOM kill and verify memory.events oom_kill > 0.
-        if std::path::Path::new("/usr/bin/python3").exists() {
-            let mem_exec = ExecutionId::new();
-            backend
-                .start_execution_with_rlimit_as(
-                    id,
-                    &ExecutionSpec {
-                        execution_id: mem_exec,
-                        command: "/usr/bin/python3".into(),
-                        args: vec![
-                            "-c".into(),
-                            "import mmap; m = mmap.mmap(-1, 96 * 1024 * 1024)\nfor i in range(0, 96 * 1024 * 1024, 4096): m[i] = 1".into(),
-                        ],
-                    },
-                    Some(512 * 1024 * 1024),
-                )
-                .unwrap();
-            let exit_status = {
-                let mut domains = backend.domains.lock().unwrap();
-                let child = domains
-                    .get_mut(&id)
-                    .unwrap()
-                    .children
-                    .get_mut(&mem_exec)
-                    .unwrap();
-                child.wait().unwrap()
-            };
-            assert!(
-                !exit_status.success(),
-                "expected 96 MiB resident allocation to be OOM-killed under 64 MiB memory.max"
-            );
-            let mem_events = std::fs::read_to_string(cg_dir.join("memory.events")).unwrap_or_default();
-            let oom_kill: u64 = mem_events
+        // to trigger a new kernel cgroup OOM kill. This is a strict acceptance test,
+        // so missing its workload runtime must fail rather than silently skip coverage.
+        let python = std::path::Path::new("/usr/bin/python3");
+        assert!(
+            python.exists(),
+            "strict cgroup memory acceptance test requires /usr/bin/python3"
+        );
+
+        let mem_events_before =
+            std::fs::read_to_string(cg_dir.join("memory.events"))
+                .expect("read memory.events before memory enforcement test");
+        let read_oom_kill = |events: &str| -> u64 {
+            events
                 .lines()
-                .find_map(|l| l.strip_prefix("oom_kill "))
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(0);
-            assert!(
-                oom_kill > 0,
-                "expected cgroup memory.max oom_kill > 0 in memory.events, got:\n{mem_events}"
-            );
-            let _ = backend.terminate_execution(id, mem_exec);
-        }
+                .find_map(|line| line.strip_prefix("oom_kill "))
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .expect("memory.events must contain a valid oom_kill counter")
+        };
+        let oom_kill_before = read_oom_kill(&mem_events_before);
+
+        let mem_exec = ExecutionId::new();
+        backend
+            .start_execution_with_rlimit_as(
+                id,
+                &ExecutionSpec {
+                    execution_id: mem_exec,
+                    command: python.to_path_buf(),
+                    args: vec![
+                        "-c".into(),
+                        "import mmap; m = mmap.mmap(-1, 96 * 1024 * 1024)\\nfor i in range(0, 96 * 1024 * 1024, 4096): m[i] = 1".into(),
+                    ],
+                },
+                Some(512 * 1024 * 1024),
+            )
+            .unwrap();
+        let exit_status = {
+            let mut domains = backend.domains.lock().unwrap();
+            let child = domains
+                .get_mut(&id)
+                .unwrap()
+                .children
+                .get_mut(&mem_exec)
+                .unwrap();
+            child.wait().unwrap()
+        };
+        assert!(
+            !exit_status.success(),
+            "expected 96 MiB resident allocation to be OOM-killed under 64 MiB memory.max"
+        );
+
+        let mem_events_after =
+            std::fs::read_to_string(cg_dir.join("memory.events"))
+                .expect("read memory.events after memory enforcement test");
+        let oom_kill_after = read_oom_kill(&mem_events_after);
+        assert!(
+            oom_kill_after > oom_kill_before,
+            "expected this workload to increment cgroup memory.events oom_kill; before={oom_kill_before}, after={oom_kill_after}, events:\\n{mem_events_after}"
+        );
+        let _ = backend.terminate_execution(id, mem_exec);
 
         // Enforce pids.max=2 on a running domain workload trying to spawn extra processes.
         let fork_exec = ExecutionId::new();
