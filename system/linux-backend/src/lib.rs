@@ -1270,8 +1270,27 @@ impl DomainBackend for LinuxDomainBackend {
             residuals.push(dir.display().to_string());
         }
         let cg_dir = self.domain_cgroup_dir(id);
-        if cg_dir.exists() && std::fs::remove_dir(&cg_dir).is_err() {
-            residuals.push(cg_dir.display().to_string());
+        if cg_dir.exists() {
+            let kill_path = cg_dir.join("cgroup.kill");
+            if kill_path.exists() {
+                let _ = std::fs::write(&kill_path, "1");
+            }
+            let mut removed = false;
+            for _ in 0..20 {
+                match std::fs::remove_dir(&cg_dir) {
+                    Ok(()) => {
+                        removed = true;
+                        break;
+                    }
+                    Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            if !removed && cg_dir.exists() {
+                residuals.push(cg_dir.display().to_string());
+            }
         }
         Ok(residuals)
     }
