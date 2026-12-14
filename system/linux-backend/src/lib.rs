@@ -1702,7 +1702,7 @@ mod tests {
                 id,
                 &ExecutionSpec {
                     execution_id: mem_exec,
-                    command: python.to_path_buf(),
+                    command: python.to_string_lossy().into_owned(),
                     args: vec![
                         "-c".into(),
                         "import mmap; m = mmap.mmap(-1, 96 * 1024 * 1024)\nfor i in range(0, 96 * 1024 * 1024, 4096): m[i] = 1".into(),
