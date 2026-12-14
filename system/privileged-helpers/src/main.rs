@@ -77,11 +77,40 @@ pub fn verify_and_dispatch(raw: &[u8], verifying_key: Option<&VerifyingKey>) -> 
 }
 
 #[cfg(target_os = "linux")]
-fn collect_tree_manifest(root: &std::path::Path) -> std::io::Result<Vec<(std::path::PathBuf, u8, u64)>> {
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TreeEntryKind {
+    File { size: u64, mode: u32, sha256: [u8; 32] },
+    Dir { mode: u32 },
+    Symlink { target: std::path::PathBuf },
+}
+
+#[cfg(target_os = "linux")]
+fn hash_file_sha256(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+#[cfg(target_os = "linux")]
+fn collect_tree_manifest(
+    root: &std::path::Path,
+) -> std::io::Result<Vec<(std::path::PathBuf, TreeEntryKind)>> {
+    use std::os::unix::fs::PermissionsExt;
+
     fn walk(
         base: &std::path::Path,
         dir: &std::path::Path,
-        out: &mut Vec<(std::path::PathBuf, u8, u64)>,
+        out: &mut Vec<(std::path::PathBuf, TreeEntryKind)>,
     ) -> std::io::Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -93,12 +122,29 @@ fn collect_tree_manifest(root: &std::path::Path) -> std::io::Result<Vec<(std::pa
             let meta = std::fs::symlink_metadata(&path)?;
             let ft = meta.file_type();
             if ft.is_dir() {
-                out.push((rel, 1, 0));
+                out.push((
+                    rel,
+                    TreeEntryKind::Dir {
+                        mode: meta.permissions().mode() & 0o7777,
+                    },
+                ));
                 walk(base, &path, out)?;
             } else if ft.is_symlink() {
-                out.push((rel, 2, meta.len()));
+                out.push((
+                    rel,
+                    TreeEntryKind::Symlink {
+                        target: std::fs::read_link(&path)?,
+                    },
+                ));
             } else {
-                out.push((rel, 0, meta.len()));
+                out.push((
+                    rel,
+                    TreeEntryKind::File {
+                        size: meta.len(),
+                        mode: meta.permissions().mode() & 0o7777,
+                        sha256: hash_file_sha256(&path)?,
+                    },
+                ));
             }
         }
         Ok(())
@@ -633,6 +679,13 @@ mod tests {
         assert_eq!(
             std::fs::read(state_dir.join("nested/data.txt")).unwrap(),
             b"clean-snapshot"
+        );
+
+        // Same path and identical byte length (14 bytes) but different contents must be detected.
+        std::fs::write(state_dir.join("nested/data.txt"), b"TAMPERED-BYTES").unwrap();
+        assert_ne!(
+            collect_tree_manifest(&snap_dir).unwrap(),
+            collect_tree_manifest(&state_dir).unwrap()
         );
 
         let missing = restore_domain_state(

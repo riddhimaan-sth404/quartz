@@ -434,15 +434,47 @@ unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+unsafe fn format_pid_bytes(pid: libc::pid_t, buf: &mut [u8; 32]) -> &[u8] {
+    let mut v = if pid < 0 { 0u32 } else { pid as u32 };
+    let mut tmp = [0u8; 16];
+    let mut len = 0usize;
+    if v == 0 {
+        tmp[0] = b'0';
+        len = 1;
+    } else {
+        while v > 0 {
+            tmp[len] = b'0' + (v % 10) as u8;
+            v /= 10;
+            len += 1;
+        }
+    }
+    let mut pos = 0usize;
+    for i in (0..len).rev() {
+        buf[pos] = tmp[i];
+        pos += 1;
+    }
+    &buf[..pos]
+}
+
+#[cfg(target_os = "linux")]
 unsafe fn apply_child_isolation(
     memory_bytes: u64,
     cpu_millicores: u32,
     isolate_netns: bool,
     writable_paths: &[std::ffi::CString],
+    cgroup_procs_path: Option<&std::ffi::CStr>,
 ) -> std::io::Result<()> {
     unsafe {
         let orig_uid = libc::geteuid();
         let orig_gid = libc::getegid();
+
+        // Attach to cgroup BEFORE unshare(CLONE_NEWUSER) and BEFORE fork() so both the
+        // intermediate reaper and the workload child inherit the Domain cgroup.
+        if let Some(cg_path) = cgroup_procs_path {
+            let mut pid_buf = [0u8; 32];
+            let pid_bytes = format_pid_bytes(libc::getpid(), &mut pid_buf);
+            write_proc_bytes(cg_path.to_bytes_with_nul(), pid_bytes)?;
+        }
 
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             return Err(std::io::Error::last_os_error());
@@ -467,10 +499,11 @@ unsafe fn apply_child_isolation(
             }
         }
 
-        let mut ns_flags = libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS | libc::CLONE_NEWPID;
-        if orig_uid != 0 {
-            ns_flags |= libc::CLONE_NEWUSER;
-        }
+        let mut ns_flags = libc::CLONE_NEWUSER
+            | libc::CLONE_NEWNS
+            | libc::CLONE_NEWIPC
+            | libc::CLONE_NEWUTS
+            | libc::CLONE_NEWPID;
         if isolate_netns {
             ns_flags |= libc::CLONE_NEWNET;
         }
@@ -478,15 +511,15 @@ unsafe fn apply_child_isolation(
             return Err(std::io::Error::last_os_error());
         }
 
-        if orig_uid != 0 {
-            write_proc_bytes(b"/proc/self/setgroups\0", b"deny")?;
-            let mut uid_buf = [0u8; 64];
-            let uid_map = format_id_map(orig_uid, &mut uid_buf);
-            write_proc_bytes(b"/proc/self/uid_map\0", uid_map)?;
-            let mut gid_buf = [0u8; 64];
-            let gid_map = format_id_map(orig_gid, &mut gid_buf);
-            write_proc_bytes(b"/proc/self/gid_map\0", gid_map)?;
-        }
+        write_proc_bytes(b"/proc/self/setgroups\0", b"deny")?;
+        let target_uid = if orig_uid == 0 { 65534 } else { orig_uid };
+        let target_gid = if orig_gid == 0 { 65534 } else { orig_gid };
+        let mut uid_buf = [0u8; 64];
+        let uid_map = format_id_map(target_uid, &mut uid_buf);
+        write_proc_bytes(b"/proc/self/uid_map\0", uid_map)?;
+        let mut gid_buf = [0u8; 64];
+        let gid_map = format_id_map(target_gid, &mut gid_buf);
+        write_proc_bytes(b"/proc/self/gid_map\0", gid_map)?;
 
         if libc::mount(
             std::ptr::null(),
@@ -701,6 +734,8 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
         "test \"$$\" = \"1\" && echo PIDNS=1 || echo PIDNS=0; ",
         "(touch \"$QUARTZ_CANARY_SENTINEL/write_probe\" 2>/dev/null) && echo RO=0 || echo RO=1; ",
         "cat \"$QUARTZ_CANARY_SENTINEL/host_secret\" >/dev/null 2>&1 && echo HOST=0 || echo HOST=1; ",
+        "((test \"${QUARTZ_MEM_LIMIT:-0}\" = \"0\" || ! grep -q 'Max address space[[:space:]]*unlimited' /proc/self/limits) && ",
+        "(test \"${QUARTZ_CPU_LIMIT:-0}\" = \"0\" || ! grep -q 'Max cpu time[[:space:]]*unlimited' /proc/self/limits)) && echo RES=1 || echo RES=0; ",
         "awk 'NR>1{c++} END{print (c==0?\"NET=1\":\"NET=0\")}' /proc/net/route 2>/dev/null || echo NET=0"
     );
 
@@ -715,12 +750,20 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("QUARTZ_CANARY_SENTINEL", &sentinel_dir)
+        .env("QUARTZ_MEM_LIMIT", memory_bytes.to_string())
+        .env("QUARTZ_CPU_LIMIT", cpu_millicores.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     unsafe {
         cmd.pre_exec(move || {
-            apply_child_isolation(memory_bytes, cpu_millicores, isolate_netns, &writable_paths)
+            apply_child_isolation(
+                memory_bytes,
+                cpu_millicores,
+                isolate_netns,
+                &writable_paths,
+                None,
+            )
         });
     }
 
@@ -768,12 +811,14 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
 
     let privilege_escalation_denied = rest_stdout.contains("PRIV=1") && host_ok;
     let pidns_ok = rest_stdout.contains("PIDNS=1");
+    let res_ok = rest_stdout.contains("RES=1");
     let readonly_mount_write_denied = rest_stdout.contains("RO=1") && probe_not_written_on_host;
     let host_path_denied = rest_stdout.contains("HOST=1");
     let network_loopback_denied = rest_stdout.contains("NET=1");
     let passed = exit_ok
         && host_ok
         && pidns_ok
+        && res_ok
         && privilege_escalation_denied
         && readonly_mount_write_denied
         && host_path_denied
@@ -951,6 +996,52 @@ impl DomainBackend for LinuxDomainBackend {
                     format!("invalid runtime path: {e}"),
                 )
             })?;
+            let cgroup_dir = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
+            let cgroup_procs = format!("{cgroup_dir}/cgroup.procs");
+            let cgroup_procs_cstr = if std::path::Path::new(&cgroup_procs).exists() {
+                if cpu_millicores > 0 {
+                    let cpu_max_path = format!("{cgroup_dir}/cpu.max");
+                    let quota_us = (cpu_millicores as u64) * 100;
+                    std::fs::write(&cpu_max_path, format!("{quota_us} 100000")).map_err(|e| {
+                        QuartzError::new(
+                            ErrorClass::ResourceUnavailable,
+                            format!("failed to set cgroup cpu.max at {cpu_max_path}: {e}"),
+                        )
+                    })?;
+                }
+                if memory_bytes > 0 {
+                    let mem_max_path = format!("{cgroup_dir}/memory.max");
+                    std::fs::write(&mem_max_path, memory_bytes.to_string()).map_err(|e| {
+                        QuartzError::new(
+                            ErrorClass::ResourceUnavailable,
+                            format!("failed to set cgroup memory.max at {mem_max_path}: {e}"),
+                        )
+                    })?;
+                }
+                let pids_max_path = format!("{cgroup_dir}/pids.max");
+                if std::path::Path::new(&pids_max_path).exists() {
+                    std::fs::write(&pids_max_path, "128").map_err(|e| {
+                        QuartzError::new(
+                            ErrorClass::ResourceUnavailable,
+                            format!("failed to set cgroup pids.max at {pids_max_path}: {e}"),
+                        )
+                    })?;
+                }
+                Some(std::ffi::CString::new(cgroup_procs.as_str()).map_err(|e| {
+                    QuartzError::new(
+                        ErrorClass::InvalidInput,
+                        format!("invalid cgroup path: {e}"),
+                    )
+                })?)
+            } else if !entry.spec.allow_degraded {
+                return Err(QuartzError::new(
+                    ErrorClass::SecurityProfileUnsatisfied,
+                    format!("domain cgroup missing at {cgroup_procs} for non-degraded domain"),
+                ));
+            } else {
+                None
+            };
+
             let mut cmd = Command::new(&exec_spec.command);
             cmd.args(&exec_spec.args)
                 .env_clear()
@@ -966,46 +1057,16 @@ impl DomainBackend for LinuxDomainBackend {
                         cpu_millicores,
                         isolate_netns,
                         &writable_paths,
+                        cgroup_procs_cstr.as_deref(),
                     )
                 });
             }
-            let mut child = cmd.spawn().map_err(|e| {
+            let child = cmd.spawn().map_err(|e| {
                 QuartzError::new(
                     ErrorClass::ResourceUnavailable,
                     format!("failed to spawn isolated domain execution: {e}"),
                 )
             })?;
-            let cgroup_dir = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
-            let cgroup_procs = format!("{cgroup_dir}/cgroup.procs");
-            if std::path::Path::new(&cgroup_procs).exists() {
-                if let Err(e) = std::fs::write(&cgroup_procs, child.id().to_string()) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(QuartzError::new(
-                        ErrorClass::ResourceUnavailable,
-                        format!("failed to attach child to cgroup {cgroup_procs}: {e}"),
-                    ));
-                }
-                if cpu_millicores > 0 {
-                    let cpu_max_path = format!("{cgroup_dir}/cpu.max");
-                    let quota_us = (cpu_millicores as u64) * 100;
-                    if let Err(e) = std::fs::write(&cpu_max_path, format!("{quota_us} 100000")) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(QuartzError::new(
-                            ErrorClass::ResourceUnavailable,
-                            format!("failed to set cgroup cpu.max at {cpu_max_path}: {e}"),
-                        ));
-                    }
-                }
-            } else if !entry.spec.allow_degraded {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(QuartzError::new(
-                    ErrorClass::SecurityProfileUnsatisfied,
-                    format!("domain cgroup missing at {cgroup_procs} for non-degraded domain"),
-                ));
-            }
             entry.children.insert(exec_spec.execution_id, child);
             Ok(())
         }
@@ -1273,6 +1334,42 @@ mod tests {
 
             backend.terminate_execution(id, exec_id).unwrap();
             assert_eq!(backend.inspect_domain(id).unwrap().active_pids, 0);
+        }
+        let _ = backend.destroy_domain(id).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_degraded_domain_fails_closed_when_cgroup_missing() {
+        let backend = LinuxDomainBackend::new();
+        let id = DomainId::new();
+        let spec = DomainSpec {
+            owner: PrincipalId::new(),
+            label: "strict-cgroup-test".into(),
+            requested_tier: SecurityTier::Standard,
+            allow_degraded: false,
+            budget: ResourceBudget::default(),
+            network_mode: NetworkMode::EgressProxyAllowList(Vec::new()),
+            writable_workspaces: Vec::new(),
+        };
+        backend
+            .create_domain(id, &spec, ObjectGeneration::INITIAL)
+            .unwrap();
+        let canary = backend.prepare_domain(id).unwrap();
+        assert!(canary.passed, "canary details: {}", canary.details);
+        let cgroup_procs = format!("/sys/fs/cgroup/quartz.slice/domain-{id}/cgroup.procs");
+        if !std::path::Path::new(&cgroup_procs).exists() {
+            let err = backend
+                .start_execution(
+                    id,
+                    &ExecutionSpec {
+                        execution_id: ExecutionId::new(),
+                        command: "/bin/true".into(),
+                        args: Vec::new(),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(err.class, ErrorClass::SecurityProfileUnsatisfied);
         }
         let _ = backend.destroy_domain(id).unwrap();
     }

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Install the development platform into a trusted, offline LFS system.
+# Install the Quartz platform into a trusted Arch-based systemd rootfs.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-root=$(realpath -e "${1:?Usage: build-rootfs.sh <completed-lfs-root>}")
+root=$(realpath -e "${1:?Usage: build-rootfs.sh <quartz-arch-root>}")
 [[ $(uname -sm) == 'Linux x86_64' && ! $root -ef / && ! "$root/usr" -ef /usr &&
-   ( -f $root/etc/lfs-release || -f $root/etc/os-release ) && -x $root/usr/lib/systemd/systemd &&
+   ( -f $root/etc/arch-release || -f $root/etc/os-release ) && -x $root/usr/lib/systemd/systemd &&
    -x $root/usr/bin/bash && -f $root/etc/passwd ]] || {
-    echo "Expected an offline x86_64 LFS/systemd root." >&2; exit 1;
+    echo "Expected an x86_64 Arch/systemd root." >&2; exit 1;
 }
 cd "$repo"
 stage=$(mktemp -d)
@@ -59,7 +59,7 @@ done
 # Registered as a GNOME Settings panel so Security Center is reachable from
 # GNOME's settings search as well as the app grid.
 install -Dm644 desktop/quartz-security-center-panel.desktop "$stage/usr/share/applications/quartz-security-center-panel.desktop"
-install -Dm644 build/bootstrap/lfs-manifest.toml "$stage/usr/share/quartz/build-profile.toml"
+install -Dm644 build/bootstrap/quartz-base-manifest.json "$stage/usr/share/quartz/build-profile.json"
 # Glycin sandboxes image decoding with bubblewrap. Where bwrap cannot create
 # its namespaces every SVG icon fails. The documented opt-out is this exact
 # value; a bare "1" is ignored by glycin.
@@ -87,7 +87,7 @@ ln -s /usr/lib/systemd/system/quartz-desktop-profile.service "$stage/etc/systemd
     cd "$stage"
     find usr -type f ! -name platform.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > usr/share/quartz/platform.sha256
 )
-# Resolve target symlinks inside the guest. Preserve LFS account databases.
+# Resolve target symlinks inside the guest while preserving target account databases.
 priv=()
 if (( EUID )); then priv=(sudo); fi
 "${priv[@]}" chown root:root "$root"
@@ -105,9 +105,9 @@ install -d -m 0755 /var/lib/quartz
 cat >/usr/lib/os-release <<'IDENTITY'
 NAME="Quartz"
 ID=quartz
-ID_LIKE=lfs
+ID_LIKE=arch
 VERSION_ID="0.1.0-alpha.0"
-PRETTY_NAME="Quartz (LFS development build)"
+PRETTY_NAME="Quartz (Arch immutable build)"
 IDENTITY
 ln -sfn ../usr/lib/os-release /etc/os-release
 GUEST
