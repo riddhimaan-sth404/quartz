@@ -135,11 +135,90 @@ impl Default for LinuxDomainBackend {
 }
 
 #[cfg(target_os = "linux")]
-unsafe fn apply_landlock_best_effort(writable_paths: &[PathBuf]) {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+unsafe fn write_proc_bytes(path: &[u8], data: &[u8]) -> std::io::Result<()> {
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr() as *const libc::c_char,
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut written = 0usize;
+    while written < data.len() {
+        let rc = unsafe {
+            libc::write(
+                fd,
+                data[written..].as_ptr() as *const libc::c_void,
+                data.len() - written,
+            )
+        };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(err);
+        }
+        written += rc as usize;
+    }
+    if unsafe { libc::close(fd) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
 
+#[cfg(target_os = "linux")]
+unsafe fn format_id_map(id: u32, buf: &mut [u8; 64]) -> &[u8] {
+    fn write_u32(mut v: u32, out: &mut [u8], pos: &mut usize) {
+        let mut tmp = [0u8; 16];
+        let mut len = 0usize;
+        if v == 0 {
+            tmp[0] = b'0';
+            len = 1;
+        } else {
+            while v > 0 {
+                tmp[len] = b'0' + (v % 10) as u8;
+                v /= 10;
+                len += 1;
+            }
+        }
+        for i in (0..len).rev() {
+            out[*pos] = tmp[i];
+            *pos += 1;
+        }
+    }
+    let mut pos = 0usize;
+    write_u32(id, buf, &mut pos);
+    buf[pos] = b' ';
+    pos += 1;
+    write_u32(id, buf, &mut pos);
+    buf[pos] = b' ';
+    pos += 1;
+    buf[pos] = b'1';
+    pos += 1;
+    buf[pos] = b'\n';
+    pos += 1;
+    &buf[..pos]
+}
+
+#[cfg(target_os = "linux")]
+fn to_cstrings(paths: &[&std::path::Path]) -> std::io::Result<Vec<std::ffi::CString>> {
+    use std::os::unix::ffi::OsStrExt;
+    paths
+        .iter()
+        .map(|p| {
+            std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("invalid path for Landlock: {e}"),
+                )
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Result<()> {
     #[repr(C)]
     struct LandlockRulesetAttr {
         handled_access_fs: u64,
@@ -181,43 +260,177 @@ unsafe fn apply_landlock_best_effort(writable_paths: &[PathBuf]) {
             0usize,
         );
         if fd < 0 {
-            return;
+            return Err(std::io::Error::last_os_error());
         }
-        let add_path = |path: &Path, access: u64| {
-            if let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) {
-                let pfd = libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-                if pfd >= 0 {
-                    let rule = LandlockPathBeneathAttr {
-                        allowed_access: access,
-                        parent_fd: pfd,
-                    };
-                    let _ = libc::syscall(
-                        LANDLOCK_ADD_RULE,
-                        fd,
-                        LANDLOCK_RULE_PATH_BENEATH as usize,
-                        &rule as *const LandlockPathBeneathAttr,
-                        0usize,
-                    );
-                    libc::close(pfd);
+        let add_cpath = |cpath: *const libc::c_char, access: u64, required: bool| -> std::io::Result<()> {
+            let pfd = libc::open(cpath, libc::O_PATH | libc::O_CLOEXEC);
+            if pfd < 0 {
+                let err = std::io::Error::last_os_error();
+                if !required && err.raw_os_error() == Some(libc::ENOENT) {
+                    return Ok(());
                 }
+                return Err(err);
             }
-        };
-        for ro_dir in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc"] {
-            add_path(Path::new(ro_dir), ro_access);
-        }
-        for dev_rw in ["/dev/null", "/dev/zero", "/dev/urandom"] {
-            add_path(
-                Path::new(dev_rw),
-                LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
+            let rule = LandlockPathBeneathAttr {
+                allowed_access: access,
+                parent_fd: pfd,
+            };
+            let rc = libc::syscall(
+                LANDLOCK_ADD_RULE,
+                fd,
+                LANDLOCK_RULE_PATH_BENEATH as usize,
+                &rule as *const LandlockPathBeneathAttr,
+                0usize,
             );
+            let add_err = std::io::Error::last_os_error();
+            libc::close(pfd);
+            if rc != 0 {
+                return Err(add_err);
+            }
+            Ok(())
+        };
+
+        let ro_dirs: [&[u8]; 7] = [
+            b"/usr\0",
+            b"/lib\0",
+            b"/lib64\0",
+            b"/bin\0",
+            b"/sbin\0",
+            b"/etc\0",
+            b"/proc\0",
+        ];
+        for ro_dir in ro_dirs {
+            if let Err(e) = add_cpath(ro_dir.as_ptr() as *const libc::c_char, ro_access, false) {
+                libc::close(fd as libc::c_int);
+                return Err(e);
+            }
         }
-        add_path(Path::new("/tmp"), rw_access);
+        let dev_rws: [&[u8]; 3] = [b"/dev/null\0", b"/dev/zero\0", b"/dev/urandom\0"];
+        for dev_rw in dev_rws {
+            if let Err(e) = add_cpath(
+                dev_rw.as_ptr() as *const libc::c_char,
+                LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
+                false,
+            ) {
+                libc::close(fd as libc::c_int);
+                return Err(e);
+            }
+        }
+        if let Err(e) = add_cpath(b"/tmp\0".as_ptr() as *const libc::c_char, rw_access, false) {
+            libc::close(fd as libc::c_int);
+            return Err(e);
+        }
         for wp in writable_paths {
-            add_path(wp, rw_access);
+            if let Err(e) = add_cpath(wp.as_ptr(), rw_access, true) {
+                libc::close(fd as libc::c_int);
+                return Err(e);
+            }
         }
-        let _ = libc::syscall(LANDLOCK_RESTRICT_SELF, fd, 0usize);
+        if libc::syscall(LANDLOCK_RESTRICT_SELF, fd, 0usize) != 0 {
+            let err = std::io::Error::last_os_error();
+            libc::close(fd as libc::c_int);
+            return Err(err);
+        }
         libc::close(fd as libc::c_int);
     }
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SockFilter {
+        code: u16,
+        jt: u8,
+        jf: u8,
+        k: u32,
+    }
+    #[repr(C)]
+    struct SockFprog {
+        len: u16,
+        filter: *const SockFilter,
+    }
+    const BPF_LD: u16 = 0x00;
+    const BPF_W: u16 = 0x00;
+    const BPF_ABS: u16 = 0x20;
+    const BPF_JMP: u16 = 0x05;
+    const BPF_JEQ: u16 = 0x10;
+    const BPF_K: u16 = 0x00;
+    const BPF_RET: u16 = 0x06;
+    const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+    const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+    const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+    const DENY_EPERM: u32 = SECCOMP_RET_ERRNO | (libc::EPERM as u32);
+
+    const fn bpf_stmt(code: u16, k: u32) -> SockFilter {
+        SockFilter { code, jt: 0, jf: 0, k }
+    }
+    const fn bpf_jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
+        SockFilter { code, jt, jf, k }
+    }
+
+    const DENIED_SYSCALLS: [u32; 19] = [
+        libc::SYS_ptrace as u32,
+        libc::SYS_acct as u32,
+        libc::SYS_swapon as u32,
+        libc::SYS_swapoff as u32,
+        libc::SYS_reboot as u32,
+        libc::SYS_init_module as u32,
+        libc::SYS_delete_module as u32,
+        libc::SYS_kexec_load as u32,
+        libc::SYS_add_key as u32,
+        libc::SYS_request_key as u32,
+        libc::SYS_keyctl as u32,
+        libc::SYS_perf_event_open as u32,
+        libc::SYS_open_by_handle_at as u32,
+        libc::SYS_process_vm_readv as u32,
+        libc::SYS_process_vm_writev as u32,
+        libc::SYS_finit_module as u32,
+        libc::SYS_kexec_file_load as u32,
+        libc::SYS_bpf as u32,
+        libc::SYS_userfaultfd as u32,
+    ];
+
+    let mut filter = [bpf_stmt(0, 0); 4 + DENIED_SYSCALLS.len() + 2];
+    filter[0] = bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4);
+    filter[1] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+    filter[2] = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+    filter[3] = bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0);
+
+    let deny_idx = (4 + DENIED_SYSCALLS.len() + 1) as u8;
+    for (i, &nr) in DENIED_SYSCALLS.iter().enumerate() {
+        let cur = (4 + i) as u8;
+        let jt = deny_idx - cur - 1;
+        filter[4 + i] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr, jt, 0);
+    }
+    filter[4 + DENIED_SYSCALLS.len()] = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    filter[4 + DENIED_SYSCALLS.len() + 1] = bpf_stmt(BPF_RET | BPF_K, DENY_EPERM);
+
+    let prog = SockFprog {
+        len: filter.len() as u16,
+        filter: filter.as_ptr(),
+    };
+    let rc = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &prog as *const SockFprog,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "seccomp-bpf filter only implemented for x86_64",
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -225,8 +438,12 @@ unsafe fn apply_child_isolation(
     memory_bytes: u64,
     cpu_millicores: u32,
     isolate_netns: bool,
+    writable_paths: &[std::ffi::CString],
 ) -> std::io::Result<()> {
     unsafe {
+        let orig_uid = libc::geteuid();
+        let orig_gid = libc::getegid();
+
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -249,14 +466,43 @@ unsafe fn apply_child_isolation(
                 return Err(std::io::Error::last_os_error());
             }
         }
-        if isolate_netns && libc::unshare(libc::CLONE_NEWNET) != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EPERM) {
-                return Err(err);
-            }
+
+        let mut ns_flags = libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS | libc::CLONE_NEWPID;
+        if orig_uid != 0 {
+            ns_flags |= libc::CLONE_NEWUSER;
         }
-        apply_landlock_best_effort(&[]);
-        if libc::geteuid() == 0 {
+        if isolate_netns {
+            ns_flags |= libc::CLONE_NEWNET;
+        }
+        if libc::unshare(ns_flags) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        if orig_uid != 0 {
+            write_proc_bytes(b"/proc/self/setgroups\0", b"deny")?;
+            let mut uid_buf = [0u8; 64];
+            let uid_map = format_id_map(orig_uid, &mut uid_buf);
+            write_proc_bytes(b"/proc/self/uid_map\0", uid_map)?;
+            let mut gid_buf = [0u8; 64];
+            let gid_map = format_id_map(orig_gid, &mut gid_buf);
+            write_proc_bytes(b"/proc/self/gid_map\0", gid_map)?;
+        }
+
+        if libc::mount(
+            std::ptr::null(),
+            b"/\0".as_ptr() as *const libc::c_char,
+            std::ptr::null(),
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        apply_landlock(writable_paths)?;
+        apply_seccomp_filter()?;
+
+        if orig_uid == 0 {
             if libc::setgid(65534) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -264,17 +510,141 @@ unsafe fn apply_child_isolation(
                 return Err(std::io::Error::last_os_error());
             }
         }
+
+        // Enter the new PID namespace as PID 1 via fork(); parent relays exit status.
+        let pid = libc::fork();
+        if pid < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if pid > 0 {
+            // Close inherited CLOEXEC pipes (including std::process::Command's exec-error pipe)
+            // so Command::spawn() does not block waiting for the intermediate reaper to exit.
+            const SYS_CLOSE_RANGE: libc::c_long = 436;
+            if libc::syscall(SYS_CLOSE_RANGE, 3usize, u32::MAX as usize, 0usize) != 0 {
+                for fd in 3..1024 {
+                    libc::close(fd);
+                }
+            }
+            let mut status: libc::c_int = 0;
+            loop {
+                let waited = libc::waitpid(pid, &mut status, 0);
+                if waited < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    libc::_exit(127);
+                }
+                break;
+            }
+            let code = if libc::WIFEXITED(status) {
+                libc::WEXITSTATUS(status)
+            } else if libc::WIFSIGNALED(status) {
+                128 + libc::WTERMSIG(status)
+            } else {
+                1
+            };
+            libc::_exit(code);
+        }
+        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
+fn verify_host_side_isolation(
+    child_pid: u32,
+    isolate_netns: bool,
+) -> (bool, String) {
+    let mut notes = Vec::new();
+    let mut ok = true;
+
+    let status_path = format!("/proc/{child_pid}/status");
+    match std::fs::read_to_string(&status_path) {
+        Ok(status) => {
+            let nnp = status
+                .lines()
+                .any(|l| l.starts_with("NoNewPrivs:") && l.split_whitespace().nth(1) == Some("1"));
+            let seccomp = status
+                .lines()
+                .any(|l| l.starts_with("Seccomp:") && l.split_whitespace().nth(1) == Some("2"));
+            if !nnp {
+                ok = false;
+                notes.push("host_nnp=0".to_string());
+            }
+            if !seccomp {
+                ok = false;
+                notes.push("host_seccomp=0".to_string());
+            }
+            if nnp && seccomp {
+                notes.push("host_status=ok".to_string());
+            }
+        }
+        Err(e) => {
+            ok = false;
+            notes.push(format!("host_status_err={e}"));
+        }
+    }
+
+    let mut ns_checks = vec!["user", "mnt", "ipc", "uts"];
+    if isolate_netns {
+        ns_checks.push("net");
+    }
+    for ns in ns_checks {
+        let host_ns = std::fs::read_link(format!("/proc/self/ns/{ns}"));
+        let child_ns = std::fs::read_link(format!("/proc/{child_pid}/ns/{ns}"));
+        match (host_ns, child_ns) {
+            (Ok(h), Ok(c)) if h != c => {}
+            (Ok(h), Ok(c)) => {
+                ok = false;
+                notes.push(format!("host_ns_{ns}_shared({h:?}=={c:?})"));
+            }
+            (h, c) => {
+                ok = false;
+                notes.push(format!("host_ns_{ns}_err({h:?},{c:?})"));
+            }
+        }
+    }
+
+    // The tracked child is the intermediate reaper; its child is PID 1 in the new PID ns.
+    let children_path = format!("/proc/{child_pid}/task/{child_pid}/children");
+    match std::fs::read_to_string(&children_path) {
+        Ok(children) => {
+            if let Some(gc_pid) = children.split_whitespace().next() {
+                let host_pid_ns = std::fs::read_link("/proc/self/ns/pid");
+                let gc_pid_ns = std::fs::read_link(format!("/proc/{gc_pid}/ns/pid"));
+                match (host_pid_ns, gc_pid_ns) {
+                    (Ok(h), Ok(c)) if h != c => notes.push("host_pidns=ok".to_string()),
+                    _ => {
+                        ok = false;
+                        notes.push("host_pidns_shared".to_string());
+                    }
+                }
+            } else {
+                ok = false;
+                notes.push("host_pidns_no_child".to_string());
+            }
+        }
+        Err(e) => {
+            ok = false;
+            notes.push(format!("host_pidns_err={e}"));
+        }
+    }
+
+    (ok, notes.join(";"))
+}
+
+#[cfg(target_os = "linux")]
 fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
 
     if spec.requested_tier == SecurityTier::Degraded {
         return CanaryReport {
-            canary_version: "v0.1-linux-base".into(),
+            canary_version: "v0.2-linux-adversarial".into(),
             domain_id: id,
             host_path_denied: false,
             network_loopback_denied: false,
@@ -288,57 +658,144 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
         };
     }
 
-    let script = concat!(
-        "grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status && echo NNP=1 || echo NNP=0; ",
-        "(touch /usr/.quartz_canary_probe 2>/dev/null && rm -f /usr/.quartz_canary_probe) && echo RO=0 || echo RO=1; ",
-        "test ! -r /etc/shadow && echo SHADOW=1 || echo SHADOW=0; ",
-        "awk 'NR>1{c++} END{print (c==0?\"NET=1\":\"NET=0\")}' /proc/net/route 2>/dev/null || echo NET=0"
-    );
+    // Host creates a normally user-writable/readable sentinel directory outside Landlock's allowlist
+    // so denial can only come from Landlock enforcement, not DAC permissions.
+    let sentinel_dir = ["/dev/shm", "/var/tmp"]
+        .into_iter()
+        .map(|base| PathBuf::from(format!("{base}/quartz-canary-{id}-{}", std::process::id())))
+        .find(|dir| std::fs::create_dir_all(dir).is_ok());
 
-    let memory_bytes = spec.budget.memory_bytes;
-    let cpu_millicores = spec.budget.cpu_millicores;
-    let isolate_netns = matches!(spec.network_mode, NetworkMode::DefaultDeny);
-
-    let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-c").arg(script).env_clear().env("PATH", "/usr/bin:/bin");
-    unsafe {
-        cmd.pre_exec(move || {
-            apply_child_isolation(memory_bytes, cpu_millicores, isolate_netns)
-        });
-    }
-
-    match cmd.output() {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let privilege_escalation_denied = stdout.contains("NNP=1");
-            let readonly_mount_write_denied = stdout.contains("RO=1");
-            let host_path_denied = stdout.contains("SHADOW=1");
-            let network_loopback_denied = stdout.contains("NET=1");
-            let passed = privilege_escalation_denied
-                && readonly_mount_write_denied
-                && host_path_denied
-                && (network_loopback_denied || !isolate_netns);
-            CanaryReport {
-                canary_version: "v0.1-linux-base".into(),
-                domain_id: id,
-                host_path_denied,
-                network_loopback_denied,
-                privilege_escalation_denied,
-                readonly_mount_write_denied,
-                passed,
-                details: stdout.trim().replace('\n', "; "),
-            }
-        }
-        Err(e) => CanaryReport {
-            canary_version: "v0.1-linux-base".into(),
+    let Some(sentinel_dir) = sentinel_dir else {
+        return CanaryReport {
+            canary_version: "v0.2-linux-adversarial".into(),
             domain_id: id,
             host_path_denied: false,
             network_loopback_denied: false,
             privilege_escalation_denied: false,
             readonly_mount_write_denied: false,
             passed: false,
-            details: format!("canary spawn failed: {e}"),
-        },
+            details: "failed to create host-side canary sentinel directory".into(),
+        };
+    };
+
+    let host_secret = sentinel_dir.join("host_secret");
+    let write_probe = sentinel_dir.join("write_probe");
+    if let Err(e) = std::fs::write(&host_secret, b"quartz-host-secret\n") {
+        let _ = std::fs::remove_dir_all(&sentinel_dir);
+        return CanaryReport {
+            canary_version: "v0.2-linux-adversarial".into(),
+            domain_id: id,
+            host_path_denied: false,
+            network_loopback_denied: false,
+            privilege_escalation_denied: false,
+            readonly_mount_write_denied: false,
+            passed: false,
+            details: format!("failed to write host canary secret: {e}"),
+        };
+    }
+
+    let script = concat!(
+        "echo READY; ",
+        "read _wait; ",
+        "(grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status && grep -q '^Seccomp:[[:space:]]*2' /proc/self/status) && echo PRIV=1 || echo PRIV=0; ",
+        "test \"$$\" = \"1\" && echo PIDNS=1 || echo PIDNS=0; ",
+        "(touch \"$QUARTZ_CANARY_SENTINEL/write_probe\" 2>/dev/null) && echo RO=0 || echo RO=1; ",
+        "cat \"$QUARTZ_CANARY_SENTINEL/host_secret\" >/dev/null 2>&1 && echo HOST=0 || echo HOST=1; ",
+        "awk 'NR>1{c++} END{print (c==0?\"NET=1\":\"NET=0\")}' /proc/net/route 2>/dev/null || echo NET=0"
+    );
+
+    let memory_bytes = spec.budget.memory_bytes;
+    let cpu_millicores = spec.budget.cpu_millicores;
+    let isolate_netns = matches!(spec.network_mode, NetworkMode::DefaultDeny);
+    let writable_paths: Vec<std::ffi::CString> = Vec::new();
+
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(script)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("QUARTZ_CANARY_SENTINEL", &sentinel_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(move || {
+            apply_child_isolation(memory_bytes, cpu_millicores, isolate_netns, &writable_paths)
+        });
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&sentinel_dir);
+            return CanaryReport {
+                canary_version: "v0.2-linux-adversarial".into(),
+                domain_id: id,
+                host_path_denied: false,
+                network_loopback_denied: false,
+                privilege_escalation_denied: false,
+                readonly_mount_write_denied: false,
+                passed: false,
+                details: format!("canary spawn failed: {e}"),
+            };
+        }
+    };
+
+    let child_pid = child.id();
+    let mut ready_line = String::new();
+    let stdout_pipe = child.stdout.take();
+    let mut reader = stdout_pipe.map(BufReader::new);
+    if let Some(ref mut r) = reader {
+        let _ = r.read_line(&mut ready_line);
+    }
+
+    let (host_ok, host_notes) = if ready_line.trim() == "READY" {
+        verify_host_side_isolation(child_pid, isolate_netns)
+    } else {
+        (false, "canary_not_ready".to_string())
+    };
+
+    // Release stdin so the canary finishes its probes and exits.
+    drop(child.stdin.take());
+    let mut rest_stdout = String::new();
+    if let Some(mut r) = reader {
+        use std::io::Read;
+        let _ = r.read_to_string(&mut rest_stdout);
+    }
+    let exit_ok = child.wait().is_ok_and(|s| s.success());
+    let probe_not_written_on_host = !write_probe.exists();
+    let _ = std::fs::remove_dir_all(&sentinel_dir);
+
+    let privilege_escalation_denied = rest_stdout.contains("PRIV=1") && host_ok;
+    let pidns_ok = rest_stdout.contains("PIDNS=1");
+    let readonly_mount_write_denied = rest_stdout.contains("RO=1") && probe_not_written_on_host;
+    let host_path_denied = rest_stdout.contains("HOST=1");
+    let network_loopback_denied = rest_stdout.contains("NET=1");
+    let passed = exit_ok
+        && host_ok
+        && pidns_ok
+        && privilege_escalation_denied
+        && readonly_mount_write_denied
+        && host_path_denied
+        && (network_loopback_denied || !isolate_netns);
+
+    let details = format!(
+        "{}; host=[{}]; probe_absent={}; exit_ok={}",
+        rest_stdout.trim().replace('\n', "; "),
+        host_notes,
+        probe_not_written_on_host,
+        exit_ok
+    );
+
+    CanaryReport {
+        canary_version: "v0.2-linux-adversarial".into(),
+        domain_id: id,
+        host_path_denied,
+        network_loopback_denied,
+        privilege_escalation_denied,
+        readonly_mount_write_denied,
+        passed,
+        details,
     }
 }
 
@@ -483,6 +940,17 @@ impl DomainBackend for LinuxDomainBackend {
             let cpu_millicores = entry.spec.budget.cpu_millicores;
             let isolate_netns = matches!(entry.spec.network_mode, NetworkMode::DefaultDeny);
 
+            let writable_slice: Vec<&std::path::Path> = entry
+                .runtime_dir
+                .as_deref()
+                .into_iter()
+                .collect();
+            let writable_paths = to_cstrings(&writable_slice).map_err(|e| {
+                QuartzError::new(
+                    ErrorClass::InvalidInput,
+                    format!("invalid runtime path: {e}"),
+                )
+            })?;
             let mut cmd = Command::new(&exec_spec.command);
             cmd.args(&exec_spec.args)
                 .env_clear()
@@ -493,18 +961,50 @@ impl DomainBackend for LinuxDomainBackend {
             }
             unsafe {
                 cmd.pre_exec(move || {
-                    apply_child_isolation(memory_bytes, cpu_millicores, isolate_netns)
+                    apply_child_isolation(
+                        memory_bytes,
+                        cpu_millicores,
+                        isolate_netns,
+                        &writable_paths,
+                    )
                 });
             }
-            let child = cmd.spawn().map_err(|e| {
+            let mut child = cmd.spawn().map_err(|e| {
                 QuartzError::new(
                     ErrorClass::ResourceUnavailable,
                     format!("failed to spawn isolated domain execution: {e}"),
                 )
             })?;
-            let cgroup_procs = format!("/sys/fs/cgroup/quartz.slice/domain-{id}/cgroup.procs");
+            let cgroup_dir = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
+            let cgroup_procs = format!("{cgroup_dir}/cgroup.procs");
             if std::path::Path::new(&cgroup_procs).exists() {
-                let _ = std::fs::write(&cgroup_procs, child.id().to_string());
+                if let Err(e) = std::fs::write(&cgroup_procs, child.id().to_string()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(QuartzError::new(
+                        ErrorClass::ResourceUnavailable,
+                        format!("failed to attach child to cgroup {cgroup_procs}: {e}"),
+                    ));
+                }
+                if cpu_millicores > 0 {
+                    let cpu_max_path = format!("{cgroup_dir}/cpu.max");
+                    let quota_us = (cpu_millicores as u64) * 100;
+                    if let Err(e) = std::fs::write(&cpu_max_path, format!("{quota_us} 100000")) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(QuartzError::new(
+                            ErrorClass::ResourceUnavailable,
+                            format!("failed to set cgroup cpu.max at {cpu_max_path}: {e}"),
+                        ));
+                    }
+                }
+            } else if !entry.spec.allow_degraded {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(QuartzError::new(
+                    ErrorClass::SecurityProfileUnsatisfied,
+                    format!("domain cgroup missing at {cgroup_procs} for non-degraded domain"),
+                ));
             }
             entry.children.insert(exec_spec.execution_id, child);
             Ok(())
@@ -747,8 +1247,10 @@ mod tests {
             .create_domain(id, &spec, ObjectGeneration::INITIAL)
             .unwrap();
         let canary = backend.prepare_domain(id).unwrap();
-        assert!(canary.privilege_escalation_denied);
-        assert!(canary.readonly_mount_write_denied);
+        assert!(canary.privilege_escalation_denied, "canary details: {}", canary.details);
+        assert!(canary.readonly_mount_write_denied, "canary details: {}", canary.details);
+        assert!(canary.host_path_denied, "canary details: {}", canary.details);
+        assert!(canary.passed, "canary details: {}", canary.details);
         if canary.passed {
             let exec_id = ExecutionId::new();
             let exec_spec = ExecutionSpec {

@@ -77,6 +77,171 @@ pub fn verify_and_dispatch(raw: &[u8], verifying_key: Option<&VerifyingKey>) -> 
 }
 
 #[cfg(target_os = "linux")]
+fn collect_tree_manifest(root: &std::path::Path) -> std::io::Result<Vec<(std::path::PathBuf, u8, u64)>> {
+    fn walk(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<(std::path::PathBuf, u8, u64)>,
+    ) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
+                .to_path_buf();
+            let meta = std::fs::symlink_metadata(&path)?;
+            let ft = meta.file_type();
+            if ft.is_dir() {
+                out.push((rel, 1, 0));
+                walk(base, &path, out)?;
+            } else if ft.is_symlink() {
+                out.push((rel, 2, meta.len()));
+            } else {
+                out.push((rel, 0, meta.len()));
+            }
+        }
+        Ok(())
+    }
+
+    let mut entries = Vec::new();
+    walk(root, root, &mut entries)?;
+    entries.sort();
+    Ok(entries)
+}
+
+#[cfg(target_os = "linux")]
+fn restore_domain_state(
+    snap_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+    freeze_file: Option<&std::path::Path>,
+    btrfs_bin: &std::path::Path,
+) -> Result<(), (&'static str, String)> {
+    if !snap_dir.is_dir() {
+        return Err((
+            "not_found",
+            format!("snapshot {} missing or not a directory", snap_dir.display()),
+        ));
+    }
+
+    let mut froze = false;
+    if let Some(ff) = freeze_file
+        && ff.exists()
+    {
+        std::fs::write(ff, "1").map_err(|e| {
+            (
+                "partial_failure",
+                format!("failed to freeze domain cgroup before restore: {e}"),
+            )
+        })?;
+        froze = true;
+    }
+
+    let unfreeze = |froze: bool| -> Result<(), (&'static str, String)> {
+        if froze && let Some(ff) = freeze_file {
+            std::fs::write(ff, "0").map_err(|e| {
+                (
+                    "partial_failure",
+                    format!("restored state but failed to unfreeze domain cgroup: {e}"),
+                )
+            })?;
+        }
+        Ok(())
+    };
+
+    if state_dir.exists() {
+        let _ = std::process::Command::new(btrfs_bin)
+            .args(["subvolume", "delete"])
+            .arg(state_dir)
+            .status();
+        if state_dir.exists()
+            && let Err(e) = std::fs::remove_dir_all(state_dir)
+        {
+            let _ = unfreeze(froze);
+            return Err((
+                "partial_failure",
+                format!(
+                    "failed to remove previous domain state {}: {e}",
+                    state_dir.display()
+                ),
+            ));
+        }
+        if state_dir.exists() {
+            let _ = unfreeze(froze);
+            return Err((
+                "partial_failure",
+                format!(
+                    "previous domain state {} still exists after cleanup",
+                    state_dir.display()
+                ),
+            ));
+        }
+    }
+
+    let btrfs_ok = std::process::Command::new(btrfs_bin)
+        .args(["subvolume", "snapshot"])
+        .arg(snap_dir)
+        .arg(state_dir)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !btrfs_ok {
+        let cp_status = std::process::Command::new("cp")
+            .args(["-a"])
+            .arg(snap_dir)
+            .arg(state_dir)
+            .status();
+        match cp_status {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                let _ = unfreeze(froze);
+                return Err((
+                    "degraded",
+                    format!("snapshot restore failed (btrfs and cp -a exited with {s})"),
+                ));
+            }
+            Err(e) => {
+                let _ = unfreeze(froze);
+                return Err((
+                    "degraded",
+                    format!("snapshot restore failed (btrfs failed; cp -a spawn error: {e})"),
+                ));
+            }
+        }
+    }
+
+    let snap_manifest = collect_tree_manifest(snap_dir).map_err(|e| {
+        let _ = unfreeze(froze);
+        (
+            "verification_failed",
+            format!("failed to read snapshot manifest {}: {e}", snap_dir.display()),
+        )
+    })?;
+    let state_manifest = collect_tree_manifest(state_dir).map_err(|e| {
+        let _ = unfreeze(froze);
+        (
+            "verification_failed",
+            format!("failed to read restored state {}: {e}", state_dir.display()),
+        )
+    })?;
+    if snap_manifest != state_manifest {
+        let _ = unfreeze(froze);
+        return Err((
+            "verification_failed",
+            format!(
+                "restored state {} does not match snapshot {} ({} vs {} entries)",
+                state_dir.display(),
+                snap_dir.display(),
+                state_manifest.len(),
+                snap_manifest.len()
+            ),
+        ));
+    }
+
+    unfreeze(froze)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn execute_t2_operation(bundle: &T2PolicyBundle) -> T2Response {
     use std::path::PathBuf;
     let cgroup_dir = PathBuf::from(format!(
@@ -270,33 +435,19 @@ fn execute_t2_operation(bundle: &T2PolicyBundle) -> T2Response {
             let dom_root = PathBuf::from(format!("/var/lib/quartz/domains/{}", bundle.domain_id));
             let state_dir = dom_root.join("state");
             let snap_dir = dom_root.join("snapshots").join(label);
-            if !snap_dir.exists() {
-                return T2Response::err("not_found", format!("snapshot {label} missing"));
-            }
             let freeze_file = cgroup_dir.join("cgroup.freeze");
-            let _ = std::fs::write(&freeze_file, "1");
-            let _ = std::process::Command::new("/sbin/btrfs")
-                .args(["subvolume", "delete"])
-                .arg(&state_dir)
-                .status();
-            if state_dir.exists() {
-                let _ = std::fs::remove_dir_all(&state_dir);
+            match restore_domain_state(
+                &snap_dir,
+                &state_dir,
+                Some(&freeze_file),
+                std::path::Path::new("/sbin/btrfs"),
+            ) {
+                Ok(()) => T2Response::ok(format!(
+                    "restored and verified domain {} from snapshot {label}",
+                    bundle.domain_id
+                )),
+                Err((code, msg)) => T2Response::err(code, msg),
             }
-            let btrfs_ok = std::process::Command::new("/sbin/btrfs")
-                .args(["subvolume", "snapshot"])
-                .arg(&snap_dir)
-                .arg(&state_dir)
-                .status()
-                .is_ok_and(|s| s.success());
-            if !btrfs_ok {
-                let _ = std::process::Command::new("cp")
-                    .args(["-a"])
-                    .arg(&snap_dir)
-                    .arg(&state_dir)
-                    .status();
-            }
-            let _ = std::fs::write(&freeze_file, "0");
-            T2Response::ok(format!("restored domain {} from snapshot {label}", bundle.domain_id))
         }
         T2Operation::TeardownDomain => {
             let ns_name = format!("quartz-{}", bundle.domain_id);
@@ -453,5 +604,59 @@ mod tests {
         let resp_tampered = verify_and_dispatch(&raw_tampered, Some(&verifying));
         assert!(!resp_tampered.ok);
         assert_eq!(resp_tampered.error.as_deref(), Some("unauthorized"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restore_domain_state_verifies_tree_and_fails_closed() {
+        let base = std::env::temp_dir().join(format!(
+            "quartz-t2-restore-test-{}-{}",
+            std::process::id(),
+            DomainId::new()
+        ));
+        let snap_dir = base.join("snapshots/snap-1");
+        let state_dir = base.join("state");
+        std::fs::create_dir_all(snap_dir.join("nested")).unwrap();
+        std::fs::write(snap_dir.join("nested/data.txt"), b"clean-snapshot").unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("corrupted.txt"), b"bad-state").unwrap();
+
+        restore_domain_state(
+            &snap_dir,
+            &state_dir,
+            None,
+            std::path::Path::new("/bin/false"),
+        )
+        .expect("valid snapshot restore should succeed and verify");
+
+        assert!(!state_dir.join("corrupted.txt").exists());
+        assert_eq!(
+            std::fs::read(state_dir.join("nested/data.txt")).unwrap(),
+            b"clean-snapshot"
+        );
+
+        let missing = restore_domain_state(
+            &base.join("snapshots/missing"),
+            &state_dir,
+            None,
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap_err();
+        assert_eq!(missing.0, "not_found");
+
+        // Make state_dir parent read-only so cleanup cannot remove state_dir -> must fail closed.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let blocked = restore_domain_state(
+            &snap_dir,
+            &state_dir,
+            None,
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap_err();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(blocked.0, "partial_failure");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
