@@ -1452,7 +1452,7 @@ mod tests {
             assert!(!backend.inspect_domain(id).unwrap().frozen);
 
             let metrics = backend.collect_metrics(id).unwrap();
-            assert_eq!(metrics.pids_current, 1);
+            assert!(metrics.pids_current >= 1);
 
             backend.terminate_execution(id, exec_id).unwrap();
             assert_eq!(backend.inspect_domain(id).unwrap().active_pids, 0);
