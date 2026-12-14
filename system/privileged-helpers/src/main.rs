@@ -48,6 +48,22 @@ fn load_t1_verifying_key() -> Option<VerifyingKey> {
 }
 
 pub fn verify_and_dispatch(raw: &[u8], verifying_key: Option<&VerifyingKey>) -> T2Response {
+    let cgroup_root = std::env::var_os("QUARTZ_CGROUP_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/sys/fs/cgroup/quartz.slice"));
+    let domains_root = std::env::var_os("QUARTZ_DOMAINS_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/quartz/domains"));
+    verify_and_dispatch_with_roots(raw, verifying_key, &cgroup_root, &domains_root)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_and_dispatch_with_roots(
+    raw: &[u8],
+    verifying_key: Option<&VerifyingKey>,
+    cgroup_root: &std::path::Path,
+    domains_root: &std::path::Path,
+) -> T2Response {
     let Some(key) = verifying_key else {
         return T2Response::err("unauthorized", "T1-signed policy bundle required");
     };
@@ -73,7 +89,35 @@ pub fn verify_and_dispatch(raw: &[u8], verifying_key: Option<&VerifyingKey>) -> 
     if key.verify_strict(&canonical, &signature).is_err() {
         return T2Response::err("unauthorized", "T1 signature verification failed");
     }
-    execute_t2_operation(&req.bundle)
+    execute_t2_operation_with_roots(&req.bundle, cgroup_root, domains_root)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_and_dispatch_with_roots(
+    raw: &[u8],
+    verifying_key: Option<&VerifyingKey>,
+    _cgroup_root: &std::path::Path,
+    _domains_root: &std::path::Path,
+) -> T2Response {
+    let Some(key) = verifying_key else {
+        return T2Response::err("unauthorized", "T1-signed policy bundle required");
+    };
+    let Ok(req) = serde_json::from_slice::<T1SignedBundleRequest>(raw) else {
+        return T2Response::err("unauthorized", "T1-signed policy bundle required");
+    };
+    let Ok(canonical) = serde_json::to_vec(&req.bundle) else {
+        return T2Response::err("internal", "failed to canonicalize policy bundle");
+    };
+    let Ok(sig_bytes) = hex::decode(req.signature_hex.trim()) else {
+        return T2Response::err("unauthorized", "invalid T1 signature encoding");
+    };
+    let Ok(sig_arr) = <[u8; 64]>::try_from(sig_bytes.as_slice()) else {
+        return T2Response::err("unauthorized", "invalid T1 signature length");
+    };
+    if key.verify_strict(&canonical, &Signature::from_bytes(&sig_arr)).is_err() {
+        return T2Response::err("unauthorized", "T1 signature verification failed");
+    }
+    T2Response::err("unsupported", "T2 privileged helper requires Linux")
 }
 
 #[cfg(target_os = "linux")]
@@ -295,14 +339,12 @@ fn restore_domain_state(
 }
 
 #[cfg(target_os = "linux")]
-fn execute_t2_operation(bundle: &T2PolicyBundle) -> T2Response {
+fn execute_t2_operation_with_roots(
+    bundle: &T2PolicyBundle,
+    cgroup_root: &std::path::Path,
+    domains_root: &std::path::Path,
+) -> T2Response {
     use std::path::PathBuf;
-    let cgroup_root = std::env::var_os("QUARTZ_CGROUP_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/quartz.slice"));
-    let domains_root = std::env::var_os("QUARTZ_DOMAINS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/var/lib/quartz/domains"));
     let cgroup_dir = cgroup_root.join(format!("domain-{}", bundle.domain_id));
     match &bundle.operation {
         T2Operation::Probe => {
@@ -759,33 +801,46 @@ mod tests {
         };
         let raw = serde_json::to_vec(&req).unwrap();
 
-        // Point QUARTZ_DOMAINS_ROOT to our temp dir for the T2 dispatch call.
-        unsafe {
-            std::env::set_var("QUARTZ_DOMAINS_ROOT", &base);
-        }
-        let resp = verify_and_dispatch(&raw, Some(&verifying));
-        unsafe {
-            std::env::remove_var("QUARTZ_DOMAINS_ROOT");
-        }
+        let dummy_cg = base.join("cgroup");
+        let resp = verify_and_dispatch_with_roots(&raw, Some(&verifying), &dummy_cg, &base);
         assert!(resp.ok, "expected T1-signed RestoreDomain to succeed: {resp:?}");
         assert_eq!(
             std::fs::read(state_dir.join("config.toml")).unwrap(),
             b"mode = \"strict\"\n"
         );
 
-        // Signed RestoreDomain must fail closed if state cleanup/verification cannot complete.
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dom_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        unsafe {
-            std::env::set_var("QUARTZ_DOMAINS_ROOT", &base);
+        // Missing snapshot must fail closed regardless of UID.
+        let missing_bundle = T2PolicyBundle {
+            api_version: ApiVersion::CURRENT,
+            domain_id,
+            generation: ObjectGeneration::INITIAL,
+            operation: T2Operation::RestoreDomain {
+                label: "missing-snap".into(),
+            },
+        };
+        let missing_sig = signing.sign(&serde_json::to_vec(&missing_bundle).unwrap());
+        let missing_raw = serde_json::to_vec(&T1SignedBundleRequest {
+            bundle: missing_bundle,
+            signature_hex: hex::encode(missing_sig.to_bytes()),
+        })
+        .unwrap();
+        let missing_resp =
+            verify_and_dispatch_with_roots(&missing_raw, Some(&verifying), &dummy_cg, &base);
+        assert!(!missing_resp.ok);
+        assert_eq!(missing_resp.error.as_deref(), Some("not_found"));
+
+        // When running unprivileged, verify blocked state cleanup also fails closed.
+        let is_root = std::fs::read_to_string("/proc/self/status")
+            .is_ok_and(|s| s.lines().any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0")));
+        if !is_root {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dom_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let fail_resp =
+                verify_and_dispatch_with_roots(&raw, Some(&verifying), &dummy_cg, &base);
+            std::fs::set_permissions(&dom_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(!fail_resp.ok, "expected RestoreDomain to fail closed on blocked cleanup");
+            assert_eq!(fail_resp.error.as_deref(), Some("partial_failure"));
         }
-        let fail_resp = verify_and_dispatch(&raw, Some(&verifying));
-        unsafe {
-            std::env::remove_var("QUARTZ_DOMAINS_ROOT");
-        }
-        std::fs::set_permissions(&dom_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!fail_resp.ok, "expected RestoreDomain to fail closed on blocked cleanup");
-        assert_eq!(fail_resp.error.as_deref(), Some("partial_failure"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

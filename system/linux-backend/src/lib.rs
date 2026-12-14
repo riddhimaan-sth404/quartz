@@ -72,6 +72,95 @@ impl LinuxDomainBackend {
         self.cgroup_root.join(format!("domain-{id}"))
     }
 
+    fn start_execution_with_rlimit_as(
+        &self,
+        id: DomainId,
+        exec_spec: &ExecutionSpec,
+        rlimit_as_override: Option<u64>,
+    ) -> QuartzResult<()> {
+        let mut domains = self.domains.lock().unwrap();
+        let entry = domains.get_mut(&id).ok_or_else(|| {
+            QuartzError::new(ErrorClass::ObjectNotFound, format!("domain {id} not found"))
+        })?;
+
+        let report = entry
+            .last_canary
+            .clone()
+            .unwrap_or_else(|| run_linux_canary(id, &entry.spec, &self.cgroup_root));
+        if !report.passed {
+            return Err(QuartzError::new(
+                ErrorClass::SecurityProfileUnsatisfied,
+                report.details,
+            ));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+
+            let memory_bytes = entry.spec.budget.memory_bytes;
+            let rlimit_as_bytes = rlimit_as_override.unwrap_or(memory_bytes);
+            let cpu_millicores = entry.spec.budget.cpu_millicores;
+            let isolate_netns = matches!(entry.spec.network_mode, NetworkMode::DefaultDeny);
+
+            let writable_slice: Vec<&std::path::Path> = entry
+                .runtime_dir
+                .as_deref()
+                .into_iter()
+                .collect();
+            let writable_paths = to_cstrings(&writable_slice).map_err(|e| {
+                QuartzError::new(
+                    ErrorClass::InvalidInput,
+                    format!("invalid runtime path: {e}"),
+                )
+            })?;
+            let cgroup_procs_cstr = configure_domain_cgroup(
+                &self.cgroup_root,
+                id,
+                cpu_millicores,
+                memory_bytes,
+                entry.spec.allow_degraded,
+            )?;
+
+            let mut cmd = Command::new(&exec_spec.command);
+            cmd.args(&exec_spec.args)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("QUARTZ_DOMAIN_ID", id.to_string());
+            if let Some(dir) = &entry.runtime_dir {
+                cmd.current_dir(dir);
+            }
+            unsafe {
+                cmd.pre_exec(move || {
+                    apply_child_isolation(
+                        rlimit_as_bytes,
+                        cpu_millicores,
+                        isolate_netns,
+                        &writable_paths,
+                        cgroup_procs_cstr.as_deref(),
+                    )
+                });
+            }
+            let child = cmd.spawn().map_err(|e| {
+                QuartzError::new(
+                    ErrorClass::ResourceUnavailable,
+                    format!("failed to spawn isolated domain execution: {e}"),
+                )
+            })?;
+            entry.children.insert(exec_spec.execution_id, child);
+            Ok(())
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (exec_spec, rlimit_as_override);
+            Err(QuartzError::new(
+                ErrorClass::SecurityProfileUnsatisfied,
+                "Linux isolation is required to start domain executions",
+            ))
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn probe_linux_capabilities() -> BackendCapabilities {
         use std::path::Path;
@@ -638,6 +727,10 @@ fn configure_domain_cgroup(
                     format!("failed to set cgroup memory.max at {}: {e}", mem_max_path.display()),
                 )
             })?;
+            let swap_max_path = cgroup_dir.join("memory.swap.max");
+            if swap_max_path.exists() {
+                let _ = std::fs::write(&swap_max_path, "0");
+            }
         }
         let pids_max_path = cgroup_dir.join("pids.max");
         if pids_max_path.exists() {
@@ -1098,86 +1191,7 @@ impl DomainBackend for LinuxDomainBackend {
     }
 
     fn start_execution(&self, id: DomainId, exec_spec: &ExecutionSpec) -> QuartzResult<()> {
-        let mut domains = self.domains.lock().unwrap();
-        let entry = domains.get_mut(&id).ok_or_else(|| {
-            QuartzError::new(ErrorClass::ObjectNotFound, format!("domain {id} not found"))
-        })?;
-
-        let report = entry
-            .last_canary
-            .clone()
-            .unwrap_or_else(|| run_linux_canary(id, &entry.spec, &self.cgroup_root));
-        if !report.passed {
-            return Err(QuartzError::new(
-                ErrorClass::SecurityProfileUnsatisfied,
-                report.details,
-            ));
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-
-            let memory_bytes = entry.spec.budget.memory_bytes;
-            let cpu_millicores = entry.spec.budget.cpu_millicores;
-            let isolate_netns = matches!(entry.spec.network_mode, NetworkMode::DefaultDeny);
-
-            let writable_slice: Vec<&std::path::Path> = entry
-                .runtime_dir
-                .as_deref()
-                .into_iter()
-                .collect();
-            let writable_paths = to_cstrings(&writable_slice).map_err(|e| {
-                QuartzError::new(
-                    ErrorClass::InvalidInput,
-                    format!("invalid runtime path: {e}"),
-                )
-            })?;
-            let cgroup_procs_cstr = configure_domain_cgroup(
-                &self.cgroup_root,
-                id,
-                cpu_millicores,
-                memory_bytes,
-                entry.spec.allow_degraded,
-            )?;
-
-            let mut cmd = Command::new(&exec_spec.command);
-            cmd.args(&exec_spec.args)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("QUARTZ_DOMAIN_ID", id.to_string());
-            if let Some(dir) = &entry.runtime_dir {
-                cmd.current_dir(dir);
-            }
-            unsafe {
-                cmd.pre_exec(move || {
-                    apply_child_isolation(
-                        memory_bytes,
-                        cpu_millicores,
-                        isolate_netns,
-                        &writable_paths,
-                        cgroup_procs_cstr.as_deref(),
-                    )
-                });
-            }
-            let child = cmd.spawn().map_err(|e| {
-                QuartzError::new(
-                    ErrorClass::ResourceUnavailable,
-                    format!("failed to spawn isolated domain execution: {e}"),
-                )
-            })?;
-            entry.children.insert(exec_spec.execution_id, child);
-            Ok(())
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = exec_spec;
-            Err(QuartzError::new(
-                ErrorClass::SecurityProfileUnsatisfied,
-                "Linux isolation is required to start domain executions",
-            ))
-        }
+        self.start_execution_with_rlimit_as(id, exec_spec, None)
     }
 
     fn inspect_domain(&self, id: DomainId) -> QuartzResult<ObservedDomainState> {
@@ -1272,8 +1286,10 @@ impl DomainBackend for LinuxDomainBackend {
         let cg_dir = self.domain_cgroup_dir(id);
         if cg_dir.exists() {
             let kill_path = cg_dir.join("cgroup.kill");
-            if kill_path.exists() {
-                let _ = std::fs::write(&kill_path, "1");
+            if kill_path.exists()
+                && let Err(e) = std::fs::write(&kill_path, "1")
+            {
+                residuals.push(format!("{}: cgroup.kill failed: {e}", cg_dir.display()));
             }
             let mut removed = false;
             for _ in 0..20 {
@@ -1631,20 +1647,23 @@ mod tests {
             "expected cpu.max throttling in cpu.stat, got:\n{cpu_stat}"
         );
 
-        // Enforce memory limit (64 MiB): an over-budget 128 MiB mmap must fail.
+        // Enforce cgroup memory.max (64 MiB) independently of RLIMIT_AS:
+        // raise RLIMIT_AS to 512 MiB so mmap succeeds, then touch pages up to 96 MiB
+        // to trigger kernel cgroup OOM kill and verify memory.events oom_kill > 0.
         if std::path::Path::new("/usr/bin/python3").exists() {
             let mem_exec = ExecutionId::new();
             backend
-                .start_execution(
+                .start_execution_with_rlimit_as(
                     id,
                     &ExecutionSpec {
                         execution_id: mem_exec,
                         command: "/usr/bin/python3".into(),
                         args: vec![
                             "-c".into(),
-                            "import mmap; m = mmap.mmap(-1, 128 * 1024 * 1024); m.write(b'x' * 4096)".into(),
+                            "import mmap; m = mmap.mmap(-1, 96 * 1024 * 1024)\nfor i in range(0, 96 * 1024 * 1024, 4096): m[i] = 1".into(),
                         ],
                     },
+                    Some(512 * 1024 * 1024),
                 )
                 .unwrap();
             let exit_status = {
@@ -1659,7 +1678,17 @@ mod tests {
             };
             assert!(
                 !exit_status.success(),
-                "expected 128 MiB allocation to fail under 64 MiB domain memory limit"
+                "expected 96 MiB resident allocation to be OOM-killed under 64 MiB memory.max"
+            );
+            let mem_events = std::fs::read_to_string(cg_dir.join("memory.events")).unwrap_or_default();
+            let oom_kill: u64 = mem_events
+                .lines()
+                .find_map(|l| l.strip_prefix("oom_kill "))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            assert!(
+                oom_kill > 0,
+                "expected cgroup memory.max oom_kill > 0 in memory.events, got:\n{mem_events}"
             );
             let _ = backend.terminate_execution(id, mem_exec);
         }
