@@ -854,3 +854,112 @@ fn persistent_store_restart_and_audit_acceptance() {
     assert!(daemon2.domains.list().iter().any(|d| d.id == domain_id));
     daemon2.audit.verify_chain().unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_domain_enforcement_and_recovery_acceptance() {
+    use quartz_linux_backend::LinuxDomainBackend;
+    use quartz_recovery::{RecoveryManager, SnapshotConsistency};
+    use quartz_types::RevocationEpoch;
+    use quartz_workspace::{MergePolicy, Workspace};
+
+    let backend = LinuxDomainBackend::new();
+    let principal = make_user_principal(1000);
+    let mut spec = standard_domain_spec(principal.id);
+    spec.requested_tier = SecurityTier::Standard;
+    spec.allow_degraded = true;
+    spec.network_mode = NetworkMode::DefaultDeny;
+    spec.budget = ResourceBudget {
+        cpu_millicores: 500,
+        memory_bytes: 128 * 1024 * 1024,
+        ..ResourceBudget::default()
+    };
+
+    let domain_id = DomainId::new();
+    backend
+        .create_domain(domain_id, &spec, ObjectGeneration::INITIAL)
+        .unwrap();
+
+    // 1. Adversarial canary (Landlock sentinel, Seccomp=2, NoNewPrivs=1, namespaces, RLIMITs).
+    let canary = backend.prepare_domain(domain_id).unwrap();
+    assert!(canary.passed, "canary failed: {}", canary.details);
+    assert!(canary.privilege_escalation_denied);
+    assert!(canary.readonly_mount_write_denied);
+    assert!(canary.host_path_denied);
+    assert!(canary.network_loopback_denied);
+
+    // 2. Start a real workload and verify lifecycle + termination cleanup.
+    let exec_id = ExecutionId::new();
+    backend
+        .start_execution(
+            domain_id,
+            &ExecutionSpec {
+                execution_id: exec_id,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "sleep 3".into()],
+            },
+        )
+        .unwrap();
+
+    let obs = backend.inspect_domain(domain_id).unwrap();
+    assert!(obs.running);
+    assert_eq!(obs.active_pids, 1);
+
+    backend.terminate_execution(domain_id, exec_id).unwrap();
+    assert_eq!(backend.inspect_domain(domain_id).unwrap().active_pids, 0);
+    let residuals = backend.destroy_domain(domain_id).unwrap();
+    assert!(residuals.is_empty());
+
+    // 3. Verify recovery against deliberately corrupted state.
+    let base = std::env::temp_dir().join(format!(
+        "quartz-domain-recovery-acceptance-{}-{}",
+        std::process::id(),
+        domain_id
+    ));
+    let mut wks = Workspace::new(principal.id, base.join("workspace"), 4096).unwrap();
+    wks.write_file(
+        principal.id,
+        exec_id,
+        "state.txt",
+        b"trusted-state-v1",
+        MergePolicy::AutoScratch,
+    )
+    .unwrap();
+
+    let mut rec = RecoveryManager::open(&base.join("snapshots.db")).unwrap();
+    let snap = rec
+        .capture_snapshot(
+            &wks,
+            principal.id,
+            domain_id,
+            ObjectGeneration::INITIAL,
+            SnapshotConsistency::Quiesced,
+            10,
+            &["state.txt"],
+            Vec::new(),
+        )
+        .unwrap();
+
+    wks.write_file(
+        principal.id,
+        exec_id,
+        "state.txt",
+        b"CORRUPTED-STATE!",
+        MergePolicy::AutoScratch,
+    )
+    .unwrap();
+    assert_eq!(wks.read_file(principal.id, "state.txt").unwrap(), b"CORRUPTED-STATE!");
+
+    rec.selective_restore(
+        snap.id,
+        &wks,
+        principal.id,
+        exec_id,
+        &["state.txt"],
+        RevocationEpoch::INITIAL.next(),
+    )
+    .unwrap();
+    assert_eq!(wks.read_file(principal.id, "state.txt").unwrap(), b"trusted-state-v1");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

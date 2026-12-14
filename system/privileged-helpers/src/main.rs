@@ -156,6 +156,13 @@ fn collect_tree_manifest(
     Ok(entries)
 }
 
+/// Restores a domain's `state` tree from `snap_dir` and verifies the result fail-closed.
+///
+/// Recovery verification contract: guarantees and verifies relative paths, file types
+/// (`File` / `Dir` / `Symlink`), byte sizes, POSIX permission bits (`0o7777`), SHA-256
+/// file contents, and symlink targets. UID/GID ownership, POSIX ACLs, and extended
+/// attributes (xattrs) are preserved by Btrfs snapshots when available, but are not
+/// independently verified by `collect_tree_manifest`.
 #[cfg(target_os = "linux")]
 fn restore_domain_state(
     snap_dir: &std::path::Path,

@@ -587,9 +587,65 @@ unsafe fn apply_child_isolation(
 }
 
 #[cfg(target_os = "linux")]
+fn configure_domain_cgroup(
+    id: DomainId,
+    cpu_millicores: u32,
+    memory_bytes: u64,
+    allow_degraded: bool,
+) -> QuartzResult<Option<std::ffi::CString>> {
+    let cgroup_dir = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
+    let cgroup_procs = format!("{cgroup_dir}/cgroup.procs");
+    if std::path::Path::new(&cgroup_procs).exists() {
+        if cpu_millicores > 0 {
+            let cpu_max_path = format!("{cgroup_dir}/cpu.max");
+            let quota_us = (cpu_millicores as u64) * 100;
+            std::fs::write(&cpu_max_path, format!("{quota_us} 100000")).map_err(|e| {
+                QuartzError::new(
+                    ErrorClass::ResourceUnavailable,
+                    format!("failed to set cgroup cpu.max at {cpu_max_path}: {e}"),
+                )
+            })?;
+        }
+        if memory_bytes > 0 {
+            let mem_max_path = format!("{cgroup_dir}/memory.max");
+            std::fs::write(&mem_max_path, memory_bytes.to_string()).map_err(|e| {
+                QuartzError::new(
+                    ErrorClass::ResourceUnavailable,
+                    format!("failed to set cgroup memory.max at {mem_max_path}: {e}"),
+                )
+            })?;
+        }
+        let pids_max_path = format!("{cgroup_dir}/pids.max");
+        if std::path::Path::new(&pids_max_path).exists() {
+            std::fs::write(&pids_max_path, "128").map_err(|e| {
+                QuartzError::new(
+                    ErrorClass::ResourceUnavailable,
+                    format!("failed to set cgroup pids.max at {pids_max_path}: {e}"),
+                )
+            })?;
+        }
+        let cstr = std::ffi::CString::new(cgroup_procs.as_str()).map_err(|e| {
+            QuartzError::new(
+                ErrorClass::InvalidInput,
+                format!("invalid cgroup path: {e}"),
+            )
+        })?;
+        Ok(Some(cstr))
+    } else if !allow_degraded {
+        Err(QuartzError::new(
+            ErrorClass::SecurityProfileUnsatisfied,
+            format!("domain cgroup missing at {cgroup_procs} for non-degraded domain"),
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn verify_host_side_isolation(
     child_pid: u32,
     isolate_netns: bool,
+    expected_cgroup_suffix: Option<&str>,
 ) -> (bool, String) {
     let mut notes = Vec::new();
     let mut ok = true;
@@ -653,6 +709,21 @@ fn verify_host_side_isolation(
                     _ => {
                         ok = false;
                         notes.push("host_pidns_shared".to_string());
+                    }
+                }
+                if let Some(suffix) = expected_cgroup_suffix {
+                    match std::fs::read_to_string(format!("/proc/{gc_pid}/cgroup")) {
+                        Ok(cg) if cg.contains(suffix) => {
+                            notes.push("host_gc_cgroup=ok".to_string());
+                        }
+                        Ok(cg) => {
+                            ok = false;
+                            notes.push(format!("host_gc_cgroup_mismatch({})", cg.trim()));
+                        }
+                        Err(e) => {
+                            ok = false;
+                            notes.push(format!("host_gc_cgroup_err={e}"));
+                        }
                     }
                 }
             } else {
@@ -743,6 +814,29 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
     let cpu_millicores = spec.budget.cpu_millicores;
     let isolate_netns = matches!(spec.network_mode, NetworkMode::DefaultDeny);
     let writable_paths: Vec<std::ffi::CString> = Vec::new();
+    let cgroup_procs_cstr = match configure_domain_cgroup(
+        id,
+        cpu_millicores,
+        memory_bytes,
+        spec.allow_degraded,
+    ) {
+        Ok(cg) => cg,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&sentinel_dir);
+            return CanaryReport {
+                canary_version: "v0.2-linux-adversarial".into(),
+                domain_id: id,
+                host_path_denied: false,
+                network_loopback_denied: false,
+                privilege_escalation_denied: false,
+                readonly_mount_write_denied: false,
+                passed: false,
+                details: e.message,
+            };
+        }
+    };
+    let expected_cgroup_suffix = cgroup_procs_cstr.as_ref().map(|_| format!("domain-{id}"));
+    let cgroup_procs_for_exec = cgroup_procs_cstr.clone();
 
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c")
@@ -762,7 +856,7 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
                 cpu_millicores,
                 isolate_netns,
                 &writable_paths,
-                None,
+                cgroup_procs_for_exec.as_deref(),
             )
         });
     }
@@ -793,7 +887,11 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec) -> CanaryReport {
     }
 
     let (host_ok, host_notes) = if ready_line.trim() == "READY" {
-        verify_host_side_isolation(child_pid, isolate_netns)
+        verify_host_side_isolation(
+            child_pid,
+            isolate_netns,
+            expected_cgroup_suffix.as_deref(),
+        )
     } else {
         (false, "canary_not_ready".to_string())
     };
@@ -996,51 +1094,12 @@ impl DomainBackend for LinuxDomainBackend {
                     format!("invalid runtime path: {e}"),
                 )
             })?;
-            let cgroup_dir = format!("/sys/fs/cgroup/quartz.slice/domain-{id}");
-            let cgroup_procs = format!("{cgroup_dir}/cgroup.procs");
-            let cgroup_procs_cstr = if std::path::Path::new(&cgroup_procs).exists() {
-                if cpu_millicores > 0 {
-                    let cpu_max_path = format!("{cgroup_dir}/cpu.max");
-                    let quota_us = (cpu_millicores as u64) * 100;
-                    std::fs::write(&cpu_max_path, format!("{quota_us} 100000")).map_err(|e| {
-                        QuartzError::new(
-                            ErrorClass::ResourceUnavailable,
-                            format!("failed to set cgroup cpu.max at {cpu_max_path}: {e}"),
-                        )
-                    })?;
-                }
-                if memory_bytes > 0 {
-                    let mem_max_path = format!("{cgroup_dir}/memory.max");
-                    std::fs::write(&mem_max_path, memory_bytes.to_string()).map_err(|e| {
-                        QuartzError::new(
-                            ErrorClass::ResourceUnavailable,
-                            format!("failed to set cgroup memory.max at {mem_max_path}: {e}"),
-                        )
-                    })?;
-                }
-                let pids_max_path = format!("{cgroup_dir}/pids.max");
-                if std::path::Path::new(&pids_max_path).exists() {
-                    std::fs::write(&pids_max_path, "128").map_err(|e| {
-                        QuartzError::new(
-                            ErrorClass::ResourceUnavailable,
-                            format!("failed to set cgroup pids.max at {pids_max_path}: {e}"),
-                        )
-                    })?;
-                }
-                Some(std::ffi::CString::new(cgroup_procs.as_str()).map_err(|e| {
-                    QuartzError::new(
-                        ErrorClass::InvalidInput,
-                        format!("invalid cgroup path: {e}"),
-                    )
-                })?)
-            } else if !entry.spec.allow_degraded {
-                return Err(QuartzError::new(
-                    ErrorClass::SecurityProfileUnsatisfied,
-                    format!("domain cgroup missing at {cgroup_procs} for non-degraded domain"),
-                ));
-            } else {
-                None
-            };
+            let cgroup_procs_cstr = configure_domain_cgroup(
+                id,
+                cpu_millicores,
+                memory_bytes,
+                entry.spec.allow_degraded,
+            )?;
 
             let mut cmd = Command::new(&exec_spec.command);
             cmd.args(&exec_spec.args)
@@ -1356,9 +1415,9 @@ mod tests {
             .create_domain(id, &spec, ObjectGeneration::INITIAL)
             .unwrap();
         let canary = backend.prepare_domain(id).unwrap();
-        assert!(canary.passed, "canary details: {}", canary.details);
         let cgroup_procs = format!("/sys/fs/cgroup/quartz.slice/domain-{id}/cgroup.procs");
         if !std::path::Path::new(&cgroup_procs).exists() {
+            assert!(!canary.passed, "canary must fail closed without cgroup when allow_degraded=false");
             let err = backend
                 .start_execution(
                     id,

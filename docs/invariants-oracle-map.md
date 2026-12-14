@@ -19,7 +19,7 @@ Every invariant `INV-01` through `INV-25` maps to a named test oracle in `tests/
 | `INV-13` | `command_event_distinction` | Failed request is not recorded as successful transition | `quartz-store`, `quartz-audit` |
 | `INV-14` | `metrics_not_authoritative_state` | Metrics cannot mutate lifecycle state | `quartz-domain`, `quartz-resource` |
 | `INV-15` | `derived_index_rebuild` | Rebuilt projection/index matches authoritative event store | `quartz-store` |
-| `INV-16` | `external_effect_restore_semantics` | Restore reports external effects as uncertain/not undone | `quartz-types`, `quartz-domain` |
+| `INV-16` | `external_effect_restore_semantics` | Restore reports external effects as uncertain/not undone; `quartz-t2-helper` `RestoreDomain` verifies relative paths, file types, byte sizes, POSIX mode bits (`0o7777`), SHA-256 file contents, and symlink targets (ownership/ACLs/xattrs are not independently verified by the tree manifest) | `quartz-types`, `quartz-domain`, `quartz-privileged-helpers` |
 | `INV-17` | `restore_current_revocation_epoch` | Snapshot grants are not restored; revoked grants are rejected | `quartz-policy` |
 | `INV-18` | `immutable_artifact_generation` | Mutating published content creates a new digest/identity | `quartz-core`, `quartz-types` |
 | `INV-19` | `candidate_trust_boundary` | Candidate cannot modify trusted policy or release keys | `quartz-policy` |
