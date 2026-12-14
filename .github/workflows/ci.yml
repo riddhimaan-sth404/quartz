@@ -17,7 +17,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Enable unprivileged user namespaces
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run workspace test suite
-        run: cargo test --workspace
+      - name: Enable unprivileged user namespaces and delegated cgroup slice
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mkdir -p /sys/fs/cgroup/quartz.slice/ci-runner
+          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/quartz.slice
+          echo "+cpu +memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null || true
+          echo "+cpu +memory +pids" | tee /sys/fs/cgroup/quartz.slice/cgroup.subtree_control >/dev/null
+      - name: Run workspace test suite inside delegated cgroup
+        env:
+          QUARTZ_CGROUP_ROOT: /sys/fs/cgroup/quartz.slice
+        run: |
+          echo $$ | tee /sys/fs/cgroup/quartz.slice/ci-runner/cgroup.procs >/dev/null || \
+            echo $$ | sudo tee /sys/fs/cgroup/quartz.slice/ci-runner/cgroup.procs >/dev/null
+          cargo test --workspace

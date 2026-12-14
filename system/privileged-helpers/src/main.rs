@@ -773,6 +773,20 @@ mod tests {
             b"mode = \"strict\"\n"
         );
 
+        // Signed RestoreDomain must fail closed if state cleanup/verification cannot complete.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dom_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        unsafe {
+            std::env::set_var("QUARTZ_DOMAINS_ROOT", &base);
+        }
+        let fail_resp = verify_and_dispatch(&raw, Some(&verifying));
+        unsafe {
+            std::env::remove_var("QUARTZ_DOMAINS_ROOT");
+        }
+        std::fs::set_permissions(&dom_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!fail_resp.ok, "expected RestoreDomain to fail closed on blocked cleanup");
+        assert_eq!(fail_resp.error.as_deref(), Some("partial_failure"));
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

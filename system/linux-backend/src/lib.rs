@@ -1501,6 +1501,9 @@ mod tests {
         };
 
         let Some((cg_root, cleanup_root)) = delegated_root else {
+            if std::env::var_os("CI").is_some() || std::env::var_os("QUARTZ_CGROUP_ROOT").is_some() {
+                panic!("strict cgroup acceptance test requires a delegated cgroup v2 root in CI");
+            }
             return;
         };
 
@@ -1575,6 +1578,72 @@ mod tests {
 
         backend.terminate_execution(id, exec_id).unwrap();
         assert_eq!(backend.inspect_domain(id).unwrap().active_pids, 0);
+
+        // Enforce CPU quota (25% of 1 core = 25000/100000): burn CPU briefly and verify kernel throttling.
+        let cpu_exec = ExecutionId::new();
+        backend
+            .start_execution(
+                id,
+                &ExecutionSpec {
+                    execution_id: cpu_exec,
+                    command: "/bin/sh".into(),
+                    args: vec![
+                        "-c".into(),
+                        "i=0; while [ $i -lt 80000 ]; do i=$((i+1)); done".into(),
+                    ],
+                },
+            )
+            .unwrap();
+        let cpu_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while backend.inspect_domain(id).unwrap().active_pids > 0
+            && std::time::Instant::now() < cpu_deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let _ = backend.terminate_execution(id, cpu_exec);
+        let cpu_stat = std::fs::read_to_string(cg_dir.join("cpu.stat")).unwrap_or_default();
+        let nr_throttled: u64 = cpu_stat
+            .lines()
+            .find_map(|l| l.strip_prefix("nr_throttled "))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        assert!(
+            nr_throttled > 0,
+            "expected cpu.max throttling in cpu.stat, got:\n{cpu_stat}"
+        );
+
+        // Enforce memory limit (64 MiB): an over-budget 128 MiB mmap must fail.
+        if std::path::Path::new("/usr/bin/python3").exists() {
+            let mem_exec = ExecutionId::new();
+            backend
+                .start_execution(
+                    id,
+                    &ExecutionSpec {
+                        execution_id: mem_exec,
+                        command: "/usr/bin/python3".into(),
+                        args: vec![
+                            "-c".into(),
+                            "import mmap; m = mmap.mmap(-1, 128 * 1024 * 1024); m.write(b'x' * 4096)".into(),
+                        ],
+                    },
+                )
+                .unwrap();
+            let exit_status = {
+                let mut domains = backend.domains.lock().unwrap();
+                let child = domains
+                    .get_mut(&id)
+                    .unwrap()
+                    .children
+                    .get_mut(&mem_exec)
+                    .unwrap();
+                child.wait().unwrap()
+            };
+            assert!(
+                !exit_status.success(),
+                "expected 128 MiB allocation to fail under 64 MiB domain memory limit"
+            );
+            let _ = backend.terminate_execution(id, mem_exec);
+        }
 
         // Enforce pids.max=2 on a running domain workload trying to spawn extra processes.
         let fork_exec = ExecutionId::new();
