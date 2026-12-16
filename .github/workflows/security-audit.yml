@@ -1,0 +1,107 @@
+name: Quartz Security Audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    # Midnight India Standard Time (00:00 IST = 18:30 UTC).
+    - cron: "30 18 * * *"
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: quartz-security-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security-audit:
+    name: Rust security and source audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          components: clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Record toolchain and workspace metadata
+        run: |
+          rustc --version
+          cargo --version
+          cargo metadata --locked --format-version 1 > cargo-metadata.json
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit Rust dependencies against RustSec advisories
+        id: cargo-audit
+        continue-on-error: true
+        run: cargo audit --json > cargo-audit.json
+
+      - name: Run Clippy across the workspace
+        id: clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Install Semgrep
+        run: |
+          python3 -m pip install --user pipx
+          python3 -m pipx ensurepath
+          python3 -m pipx install semgrep
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Scan Rust source with Semgrep
+        id: semgrep
+        continue-on-error: true
+        run: semgrep scan --config p/rust --error --json --output semgrep.json .
+
+      - name: Scan repository history and working tree for secrets
+        id: gitleaks
+        continue-on-error: true
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_SUMMARY: "true"
+
+      - name: Upload machine-readable audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quartz-security-audit-${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            cargo-audit.json
+            semgrep.json
+            cargo-metadata.json
+
+      - name: Fail if any security or lint check failed
+        if: always()
+        env:
+          AUDIT_OUTCOME: ${{ steps.cargo-audit.outcome }}
+          CLIPPY_OUTCOME: ${{ steps.clippy.outcome }}
+          SEMGREP_OUTCOME: ${{ steps.semgrep.outcome }}
+          GITLEAKS_OUTCOME: ${{ steps.gitleaks.outcome }}
+        run: |
+          printf 'cargo-audit: %s\nclippy: %s\nsemgrep: %s\ngitleaks: %s\n' \
+            "$AUDIT_OUTCOME" "$CLIPPY_OUTCOME" "$SEMGREP_OUTCOME" "$GITLEAKS_OUTCOME"
+          test "$AUDIT_OUTCOME" = success
+          test "$CLIPPY_OUTCOME" = success
+          test "$SEMGREP_OUTCOME" = success
+          test "$GITLEAKS_OUTCOME" = success
