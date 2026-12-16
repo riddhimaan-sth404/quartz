@@ -172,8 +172,9 @@ headerbar button:active {
     background-color: @button_bg_color;
     color: @window_fg_color;
     border: 1px solid @borders;
-    border-radius: 12px;
-    padding: 7px 12px;
+    border-radius: 14px;
+    margin: 0 4px;
+    padding: 8px 12px;
     font-size: 13px;
     font-weight: 600;
 }
@@ -191,20 +192,20 @@ headerbar button:active {
     background: transparent;
 }
 .nav-list row {
-    border-radius: 11px;
+    border-radius: 14px;
     border: 1px solid transparent;
     padding: 1px 2px;
-    margin: 1px 0;
+    margin: 2px 6px;
     transition: background-color 140ms ease,
                 border-color 140ms ease,
                 transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .nav-list row:hover {
     background-color: @view_hover_color;
-    transform: translateX(2px);
+    transform: scale(1.015);
 }
 .nav-list row:active {
-    transform: scale(0.98);
+    transform: scale(0.975);
     transition-duration: 70ms;
 }
 .nav-list row:selected {
