@@ -39,28 +39,65 @@ STALE_AFTER_SECONDS = 12
 # Friendly design system
 # ---------------------------------------------------------------------------
 
-CSS = """
-@define-color window_bg_color #111215;
-@define-color window_fg_color #f3f4f6;
-@define-color headerbar_bg_color #18191d;
-@define-color headerbar_fg_color #e5e7eb;
-@define-color sidebar_bg_color #18191d;
-@define-color card_bg_color #1c1e24;
-@define-color view_bg_color #15171c;
-@define-color view_fg_color #f3f4f6;
-@define-color view_hover_color rgba(255, 255, 255, 0.05);
-@define-color borders #2a2d36;
-@define-color accent_bg_color #3b82f6;
-@define-color accent_fg_color #ffffff;
+DARK_PALETTE = """
+@define-color window_bg_color #000000;
+@define-color window_fg_color #f4f4f5;
+@define-color muted_fg_color #a1a1aa;
+@define-color subtle_fg_color #71717a;
+@define-color headerbar_bg_color #0b0b0c;
+@define-color headerbar_fg_color #e4e4e7;
+@define-color sidebar_bg_color #0b0b0c;
+@define-color divider_color #1e1e22;
+@define-color card_bg_color #121214;
+@define-color card_hover_border #323238;
+@define-color view_bg_color #161619;
+@define-color view_fg_color #f4f4f5;
+@define-color view_hover_color rgba(255, 255, 255, 0.06);
+@define-color nav_active_bg #1f1f24;
+@define-color nav_active_border #32323a;
+@define-color borders #242429;
+@define-color accent_bg_color #f4f4f5;
+@define-color accent_fg_color #09090b;
 @define-color success_bg_color #22c55e;
 @define-color success_fg_color #86efac;
 @define-color destructive_bg_color #ef4444;
 @define-color destructive_fg_color #fecaca;
-@define-color button_bg_color #22252d;
-@define-color button_hover_color #2b2f3a;
-@define-color popover_bg_color #1c1e24;
-@define-color popover_fg_color #f3f4f6;
+@define-color button_bg_color #18181b;
+@define-color button_hover_color #242429;
+@define-color popover_bg_color #141417;
+@define-color popover_fg_color #f4f4f5;
+"""
 
+LIGHT_PALETTE = """
+@define-color window_bg_color #ffffff;
+@define-color window_fg_color #111113;
+@define-color muted_fg_color #52525b;
+@define-color subtle_fg_color #71717a;
+@define-color headerbar_bg_color #f5f5f7;
+@define-color headerbar_fg_color #18181b;
+@define-color sidebar_bg_color #f5f5f7;
+@define-color divider_color #e4e4e7;
+@define-color card_bg_color #fafafa;
+@define-color card_hover_border #d4d4d8;
+@define-color view_bg_color #f4f4f5;
+@define-color view_fg_color #111113;
+@define-color view_hover_color rgba(0, 0, 0, 0.05);
+@define-color nav_active_bg #e4e4e7;
+@define-color nav_active_border #d4d4d8;
+@define-color borders #e4e4e7;
+@define-color accent_bg_color #18181b;
+@define-color accent_fg_color #ffffff;
+@define-color success_bg_color #16a34a;
+@define-color success_fg_color #15803d;
+@define-color destructive_bg_color #dc2626;
+@define-color destructive_fg_color #b91c1c;
+@define-color button_bg_color #f4f4f5;
+@define-color button_hover_color #e4e4e7;
+@define-color popover_bg_color #ffffff;
+@define-color popover_fg_color #111113;
+"""
+
+BASE_CSS = """
 window {
     background-color: @window_bg_color;
     color: @window_fg_color;
@@ -81,7 +118,7 @@ button {
 }
 button:hover {
     background-color: @button_hover_color;
-    border-color: #3a3e4b;
+    border-color: @card_hover_border;
     transform: scale(1.015);
 }
 button:active {
@@ -93,7 +130,7 @@ headerbar {
     background-image: none;
     background-color: @headerbar_bg_color;
     color: @headerbar_fg_color;
-    border-bottom: 1px solid #24262c;
+    border-bottom: 1px solid @divider_color;
     box-shadow: none;
     min-height: 44px;
     padding: 0 10px;
@@ -101,7 +138,7 @@ headerbar {
 headerbar button {
     background-image: none;
     background-color: transparent;
-    color: #9ca3af;
+    color: @muted_fg_color;
     border: 1px solid transparent;
     border-radius: 10px;
     box-shadow: none;
@@ -118,36 +155,36 @@ headerbar button:active {
 .header-breadcrumb {
     font-size: 13px;
     font-weight: 600;
-    color: #e5e7eb;
+    color: @window_fg_color;
 }
 .header-breadcrumb-muted {
     font-size: 13px;
     font-weight: 500;
-    color: #6b7280;
+    color: @subtle_fg_color;
 }
 
 .sidebar {
     background-color: @sidebar_bg_color;
-    border-right: 1px solid #24262c;
+    border-right: 1px solid @divider_color;
     padding: 12px 10px 12px 10px;
 }
 .new-domain-btn {
-    background-color: #202229;
-    color: #f3f4f6;
-    border: 1px solid #30333e;
+    background-color: @button_bg_color;
+    color: @window_fg_color;
+    border: 1px solid @borders;
     border-radius: 12px;
     padding: 7px 12px;
     font-size: 13px;
     font-weight: 600;
 }
 .new-domain-btn:hover {
-    background-color: #272a33;
-    border-color: #3d4150;
+    background-color: @button_hover_color;
+    border-color: @card_hover_border;
 }
 .sidebar-section {
     font-size: 11px;
     font-weight: 600;
-    color: #6b7280;
+    color: @subtle_fg_color;
     padding: 8px 8px 2px 8px;
 }
 .nav-list {
@@ -171,31 +208,31 @@ headerbar button:active {
     transition-duration: 70ms;
 }
 .nav-list row:selected {
-    background-color: #23262e;
-    border: 1px solid #343844;
+    background-color: @nav_active_bg;
+    border: 1px solid @nav_active_border;
 }
 .nav-row {
     padding: 7px 9px;
 }
 .nav-row > image {
-    color: #9ca3af;
-    opacity: 0.85;
+    color: @muted_fg_color;
+    opacity: 0.9;
 }
 .nav-list row:selected .nav-row > image {
-    color: #f3f4f6;
+    color: @window_fg_color;
     opacity: 1.0;
 }
 .nav-label {
     font-size: 13px;
     font-weight: 550;
-    color: #d1d5db;
+    color: @muted_fg_color;
 }
 .nav-list row:selected .nav-label {
-    color: #f9fafb;
+    color: @window_fg_color;
     font-weight: 650;
 }
 .sidebar-footer {
-    border-top: 1px solid #24262c;
+    border-top: 1px solid @divider_color;
     padding-top: 10px;
 }
 .dot {
@@ -261,7 +298,7 @@ settings-page,
     transition: border-color 160ms ease, background-color 160ms ease;
 }
 .card:hover {
-    border-color: #363a46;
+    border-color: @card_hover_border;
 }
 .hero {
     background-color: @card_bg_color;
@@ -369,7 +406,7 @@ button.primary-button {
     background-color: @accent_bg_color;
     color: @accent_fg_color;
     border: 1px solid transparent;
-    border-radius: 9px;
+    border-radius: 12px;
     padding: 8px 14px;
     font-weight: 700;
     box-shadow: none;
@@ -1968,36 +2005,97 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
         self.set_default_size(920, 680 if embedded else 760)
         self._status_timeout = 0
         self._daemon_busy = False
+        self._css_provider = None
+        self._desktop_settings = None
+        self._dark_mode = self._detect_system_dark()
         self.pages: dict[str, Page] = {}
         self.current = "overview"
         if not self.embedded:
             self._build_header()
         self._build_layout()
         self._install_css()
+        self._watch_system_theme()
         self.go("overview")
         GLib.timeout_add_seconds(AUTO_REFRESH_SECONDS, self._tick)
 
     # -- construction --------------------------------------------------
 
-    def _install_css(self) -> None:
+    def _detect_system_dark(self) -> bool:
+        try:
+            gsettings = Gio.Settings.new("org.gnome.desktop.interface")
+            scheme = gsettings.get_string("color-scheme")
+            if scheme == "prefer-light":
+                return False
+            if scheme == "prefer-dark":
+                return True
+        except Exception:
+            pass
         settings = Gtk.Settings.get_default()
         if settings is not None:
-            # Follow GNOME's active color scheme. The app deliberately does
-            # not override the desktop preference or insert a vendor theme.
-            scheme = getattr(Gtk, "InterfaceColorScheme", None)
-            if scheme is not None:
+            enum_cls = getattr(Gtk, "InterfaceColorScheme", None)
+            if enum_cls is not None:
                 try:
-                    settings.reset_property("gtk-interface-color-scheme")
+                    val = settings.get_property("gtk-interface-color-scheme")
+                    if val == getattr(enum_cls, "LIGHT", None):
+                        return False
+                    if val == getattr(enum_cls, "DARK", None):
+                        return True
                 except (TypeError, AttributeError):
                     pass
+            try:
+                return bool(settings.get_property("gtk-application-prefer-dark-theme"))
+            except (TypeError, AttributeError):
+                pass
+        return True
+
+    def _apply_theme(self) -> None:
+        palette = DARK_PALETTE if self._dark_mode else LIGHT_PALETTE
         display = Gdk.Display.get_default()
         if display is None:
             return
-        provider = Gtk.CssProvider()
-        provider.load_from_data(CSS.encode("utf-8"))
-        Gtk.StyleContext.add_provider_for_display(
-            display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        if self._css_provider is None:
+            self._css_provider = Gtk.CssProvider()
+            Gtk.StyleContext.add_provider_for_display(
+                display, self._css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+        self._css_provider.load_from_data((palette + "\n" + BASE_CSS).encode("utf-8"))
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            try:
+                settings.set_property("gtk-application-prefer-dark-theme", self._dark_mode)
+            except (TypeError, AttributeError):
+                pass
+        if hasattr(self, "theme_btn"):
+            icon = "weather-clear-symbolic" if self._dark_mode else "weather-clear-night-symbolic"
+            tip = "Switch to Light theme" if self._dark_mode else "Switch to Dark theme"
+            self.theme_btn.set_child(make_icon(icon, 16))
+            self.theme_btn.set_tooltip_text(tip)
+
+    def _toggle_theme(self, _button=None) -> None:
+        self._dark_mode = not self._dark_mode
+        self._apply_theme()
+
+    def _watch_system_theme(self) -> None:
+        try:
+            self._desktop_settings = Gio.Settings.new("org.gnome.desktop.interface")
+            self._desktop_settings.connect("changed::color-scheme", self._on_system_theme_changed)
+        except Exception:
+            self._desktop_settings = None
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            try:
+                settings.connect("notify::gtk-interface-color-scheme", self._on_system_theme_changed)
+            except TypeError:
+                pass
+
+    def _on_system_theme_changed(self, *_args) -> None:
+        new_dark = self._detect_system_dark()
+        if new_dark != self._dark_mode:
+            self._dark_mode = new_dark
+            self._apply_theme()
+
+    def _install_css(self) -> None:
+        self._apply_theme()
 
     def _build_header(self) -> None:
         header = Gtk.HeaderBar()
@@ -2015,6 +2113,10 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
         settings = make_button(None, "preferences-system-symbolic", None, "Open GNOME Settings")
         settings.connect("clicked", lambda _b: open_settings())
         header.pack_end(settings)
+
+        self.theme_btn = make_button(None, "weather-clear-symbolic", None, "Switch to Light theme")
+        self.theme_btn.connect("clicked", self._toggle_theme)
+        header.pack_end(self.theme_btn)
         self.set_titlebar(header)
 
     def _build_layout(self) -> None:
