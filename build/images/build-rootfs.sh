@@ -59,9 +59,6 @@ for ext_file in desktop/gnome-extension/quartz-controls@quartz.os/*; do
     [ -f "$ext_file" ] || continue
     install -Dm644 "$ext_file" "$stage/usr/share/gnome-shell/extensions/quartz-controls@quartz.os/${ext_file##*/}"
 done
-# Registered as a GNOME Settings panel so Security Center is reachable from
-# GNOME's settings search as well as the app grid.
-install -Dm644 desktop/quartz-security-center-panel.desktop "$stage/usr/share/applications/quartz-security-center-panel.desktop"
 install -Dm644 build/bootstrap/quartz-base-manifest.json "$stage/usr/share/quartz/build-profile.json"
 # Glycin sandboxes image decoding with bubblewrap. Where bwrap cannot create
 # its namespaces every SVG icon fails. The documented opt-out is this exact

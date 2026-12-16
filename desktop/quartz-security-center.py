@@ -439,6 +439,12 @@ def quartz(*args: str) -> list[str]:
     return [QUARTZ_BIN, *args]
 
 
+def quartz_privileged(*args: str) -> list[str]:
+    if os.geteuid() != 0 and shutil.which("pkexec"):
+        return ["pkexec", QUARTZ_BIN, *args]
+    return [QUARTZ_BIN, *args]
+
+
 def run_command(args: list[str], timeout: float = 8.0) -> CommandResult:
     try:
         completed = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
@@ -1415,18 +1421,38 @@ class AuditPage(Page):
         self.body.append(self.snapshot_card)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        verify = make_button("Verify now", "view-refresh-symbolic", "flat-button")
-        verify.connect("clicked", lambda _b: self.refresh())
+        verify = make_button("Verify as Administrator", "view-refresh-symbolic", "flat-button")
+        verify.connect("clicked", lambda _b: self.refresh(elevated=True))
         bundle = make_button("Export support bundle", "document-save-symbolic", "primary-button")
         bundle.connect("clicked", lambda _b: self._export_bundle())
         actions.append(verify)
         actions.append(bundle)
         self.body.append(actions)
 
-    def refresh(self) -> None:
+    def refresh(self, elevated: bool = False) -> None:
         super().refresh()
-        run_async(quartz("verify-audit"), self._on_audit, timeout=20)
-        run_async(quartz("pkg", "verify"), self._on_store, timeout=30)
+        if os.geteuid() == 0 or elevated:
+            run_async(quartz_privileged("verify-audit"), self._on_audit, timeout=20)
+            run_async(quartz_privileged("pkg", "verify"), self._on_store, timeout=30)
+        else:
+            clear_container(self.audit_list)
+            self.audit_list.append(kv_row("Chain", "Administrator required", "warn"))
+            self.audit_list.append(
+                make_label(
+                    "Click 'Verify as Administrator' below to verify the tamper-evident audit chain.",
+                    "muted small",
+                    wrap=True,
+                )
+            )
+            clear_container(self.store_list)
+            self.store_list.append(kv_row("Store", "Administrator required", "warn"))
+            self.store_list.append(
+                make_label(
+                    "Click 'Verify as Administrator' below to verify immutable package blobs.",
+                    "muted small",
+                    wrap=True,
+                )
+            )
         self._render_snapshots()
 
     def _on_audit(self, result: CommandResult) -> bool:
@@ -1715,14 +1741,34 @@ class NetworkPage(Page):
         item = self.tier_dd.get_selected_item()
         tier = item.get_string() if item else "standard"
         written = None
-        for target in (Path("/etc/quartz/default-tier"), Path.home() / ".config" / "quartz" / "default-tier"):
+        etc_target = Path("/etc/quartz/default-tier")
+        try:
+            etc_target.parent.mkdir(parents=True, exist_ok=True)
+            etc_target.write_text(tier + "\n", encoding="utf-8")
+            written = etc_target
+        except OSError:
+            if shutil.which("pkexec"):
+                res = run_command(
+                    [
+                        "pkexec",
+                        "/bin/sh",
+                        "-c",
+                        'mkdir -p /etc/quartz && printf "%s\\n" "$1" > /etc/quartz/default-tier',
+                        "_",
+                        tier,
+                    ],
+                    timeout=30,
+                )
+                if res.ok:
+                    written = etc_target
+        if written is None:
+            user_target = Path.home() / ".config" / "quartz" / "default-tier"
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(tier + "\n", encoding="utf-8")
-                written = target
-                break
+                user_target.parent.mkdir(parents=True, exist_ok=True)
+                user_target.write_text(tier + "\n", encoding="utf-8")
+                written = user_target
             except OSError:
-                continue
+                written = None
         if written is None:
             self.window.notify(f"Could not save the default tier \u201c{tier}\u201d.", "bad")
         else:
