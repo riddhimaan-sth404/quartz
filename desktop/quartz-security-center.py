@@ -40,84 +40,108 @@ STALE_AFTER_SECONDS = 12
 # ---------------------------------------------------------------------------
 
 CSS = """
-@define-color window_bg_color #18181b;
-@define-color window_fg_color #f4f4f5;
-@define-color headerbar_bg_color #1e1e22;
-@define-color headerbar_fg_color #f4f4f5;
-@define-color sidebar_bg_color #141417;
-@define-color card_bg_color #202025;
-@define-color view_bg_color #1b1b20;
-@define-color view_fg_color #f4f4f5;
-@define-color view_hover_color rgba(255, 255, 255, 0.06);
-@define-color borders #2e2e36;
+@define-color window_bg_color #111215;
+@define-color window_fg_color #f3f4f6;
+@define-color headerbar_bg_color #18191d;
+@define-color headerbar_fg_color #e5e7eb;
+@define-color sidebar_bg_color #18191d;
+@define-color card_bg_color #1c1e24;
+@define-color view_bg_color #15171c;
+@define-color view_fg_color #f3f4f6;
+@define-color view_hover_color rgba(255, 255, 255, 0.05);
+@define-color borders #2a2d36;
 @define-color accent_bg_color #3b82f6;
 @define-color accent_fg_color #ffffff;
 @define-color success_bg_color #22c55e;
 @define-color success_fg_color #86efac;
 @define-color destructive_bg_color #ef4444;
 @define-color destructive_fg_color #fecaca;
-@define-color button_bg_color #27272e;
-@define-color button_hover_color #32323b;
-@define-color popover_bg_color #202025;
-@define-color popover_fg_color #f4f4f5;
+@define-color button_bg_color #22252d;
+@define-color button_hover_color #2b2f3a;
+@define-color popover_bg_color #1c1e24;
+@define-color popover_fg_color #f3f4f6;
 
 window {
     background-color: @window_bg_color;
     color: @window_fg_color;
-    font-family: "Adwaita Sans", "Inter", "Cantarell", "Noto Sans", sans-serif;
+    font-family: "Inter", "Adwaita Sans", "Cantarell", "Noto Sans", sans-serif;
 }
 button {
     background-image: none;
     background-color: @button_bg_color;
     color: @window_fg_color;
     border: 1px solid @borders;
+    border-radius: 8px;
     box-shadow: none;
     outline: none;
+}
+button:hover {
+    background-color: @button_hover_color;
 }
 headerbar {
     background-image: none;
     background-color: @headerbar_bg_color;
     color: @headerbar_fg_color;
-    border-bottom: 1px solid @borders;
+    border-bottom: 1px solid #24262c;
     box-shadow: none;
-    min-height: 48px;
+    min-height: 44px;
+    padding: 0 10px;
 }
 headerbar button {
     background-image: none;
     background-color: transparent;
-    color: @headerbar_fg_color;
+    color: #9ca3af;
     border: 1px solid transparent;
+    border-radius: 7px;
     box-shadow: none;
 }
 headerbar button:hover {
     background-color: @view_hover_color;
+    color: @window_fg_color;
     border-color: transparent;
 }
-headerbar .title {
-    font-weight: 700;
-    color: @headerbar_fg_color;
+.header-breadcrumb {
+    font-size: 13px;
+    font-weight: 600;
+    color: #e5e7eb;
+}
+.header-breadcrumb-muted {
+    font-size: 13px;
+    font-weight: 500;
+    color: #6b7280;
 }
 
 .sidebar {
     background-color: @sidebar_bg_color;
-    border-right: 1px solid @borders;
-    padding: 16px 10px 12px 10px;
+    border-right: 1px solid #24262c;
+    padding: 12px 10px 12px 10px;
 }
-.brand-title {
-    font-size: 17px;
-    font-weight: 800;
+.new-domain-btn {
+    background-color: #202229;
+    color: #f3f4f6;
+    border: 1px solid #30333e;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 13px;
+    font-weight: 600;
 }
-.brand-sub {
+.new-domain-btn:hover {
+    background-color: #272a33;
+    border-color: #3d4150;
+}
+.sidebar-section {
     font-size: 11px;
-    color: @window_fg_color;
-    opacity: 0.68;
+    font-weight: 600;
+    color: #6b7280;
+    padding: 8px 8px 2px 8px;
 }
 .nav-list {
     background: transparent;
 }
 .nav-list row {
-    border-radius: 10px;
-    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    padding: 1px 2px;
     margin: 1px 0;
     transition: all 120ms ease;
 }
@@ -125,30 +149,32 @@ headerbar .title {
     background-color: @view_hover_color;
 }
 .nav-list row:selected {
-    background-color: alpha(@accent_bg_color, 0.12);
-    border: 1px solid transparent;
+    background-color: #23262e;
+    border: 1px solid #343844;
 }
 .nav-row {
-    padding: 8px 9px;
+    padding: 7px 9px;
 }
 .nav-row > image {
-    color: @window_fg_color;
-    opacity: 0.72;
+    color: #9ca3af;
+    opacity: 0.85;
 }
 .nav-list row:selected .nav-row > image {
-    color: @accent_fg_color;
+    color: #f3f4f6;
     opacity: 1.0;
 }
 .nav-label {
-    font-weight: 650;
-    color: @window_fg_color;
+    font-size: 13px;
+    font-weight: 550;
+    color: #d1d5db;
 }
 .nav-list row:selected .nav-label {
-    color: @accent_fg_color;
+    color: #f9fafb;
+    font-weight: 650;
 }
 .sidebar-footer {
-    border-top: 1px solid @borders;
-    padding-top: 12px;
+    border-top: 1px solid #24262c;
+    padding-top: 10px;
 }
 .dot {
     min-width: 9px;
@@ -741,6 +767,8 @@ class Page(Gtk.ScrolledWindow):
         self.body.add_css_class("page")
         if getattr(window, "embedded", False):
             self.body.add_css_class("settings-page")
+        self.body.set_halign(Gtk.Align.CENTER)
+        self.body.set_size_request(780, -1)
         self.set_child(self.body)
 
     def refresh(self) -> None:
@@ -1950,6 +1978,14 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
         refresh = make_button(None, "view-refresh-symbolic", None, "Refresh this page (F5)")
         refresh.connect("clicked", lambda _b: self._refresh_current(force=True))
         header.pack_start(refresh)
+
+        crumb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        crumb.append(make_label("Quartz", "header-breadcrumb-muted"))
+        crumb.append(make_label("/", "header-breadcrumb-muted"))
+        self.header_crumb = make_label("Security Center", "header-breadcrumb")
+        crumb.append(self.header_crumb)
+        header.set_title_widget(crumb)
+
         settings = make_button(None, "preferences-system-symbolic", None, "Open GNOME Settings")
         settings.connect("clicked", lambda _b: open_settings())
         header.pack_end(settings)
@@ -1959,16 +1995,16 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
         shell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.set_child(shell)
 
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         sidebar.add_css_class("sidebar")
         if self.embedded:
             sidebar.set_visible(False)
-        sidebar.set_size_request(232, -1)
+        sidebar.set_size_request(236, -1)
 
-        brand = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        brand.append(make_label("Security Center", "brand-title"))
-        brand.append(make_label("Quartz system protection", "brand-sub"))
-        sidebar.append(brand)
+        new_dom_btn = make_button("New Domain", "list-add-symbolic", "new-domain-btn", "Create an isolated domain")
+        new_dom_btn.connect("clicked", lambda _b: self._quick_new_domain())
+        sidebar.append(new_dom_btn)
+        sidebar.append(make_label("Workspace", "sidebar-section"))
 
         self.nav = Gtk.ListBox()
         self.nav.add_css_class("nav-list")
@@ -2032,11 +2068,19 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
 
     # -- navigation ------------------------------------------------------
 
+    def _quick_new_domain(self) -> None:
+        self.go("domains")
+        page = self.pages.get("domains")
+        if page is not None and hasattr(page, "_on_new_domain"):
+            page._on_new_domain()
+
     def go(self, name: str, refresh: bool = True) -> None:
         if name not in self.pages:
             return
         self.current = name
         self.stack.set_visible_child_name(name)
+        if hasattr(self, "header_crumb"):
+            self.header_crumb.set_text(f"Security Center \u00b7 {self.pages[name].page_title}")
         for index, (page_name, _) in enumerate(self.PAGES):
             if page_name == name:
                 row = self.nav.get_row_at_index(index)
