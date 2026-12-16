@@ -115,6 +115,11 @@ populate_live_session_stack() {
     # udev tags input devices so libinput can find the keyboard and mouse.
     live_enqueue_binary /usr/lib/systemd/systemd-udevd
     live_enqueue_binary /usr/bin/udevadm
+    for net_tool in /usr/bin/wpa_supplicant /usr/sbin/wpa_supplicant /usr/bin/iw /usr/sbin/iw; do
+        if [[ -x $net_tool ]]; then
+            live_enqueue_binary "$net_tool"
+        fi
+    done
     if [[ -d /usr/lib/udev ]]; then
         live_tree /usr/lib/udev /usr/lib/udev
     fi

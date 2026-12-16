@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Quartz NVIDIA Compute Setup
+Comment=Remind to install CUDA, OptiX, and NGX extras once online
+Exec=/usr/bin/quartz-nvidia-extras
+Icon=preferences-system
+Terminal=false
+Categories=System;
+X-GNOME-Autostart-enabled=true
+ConditionPathExists=/var/lib/quartz/nvidia-compute-pending

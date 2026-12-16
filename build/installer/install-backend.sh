@@ -27,9 +27,10 @@ home_part=
 format_root=1
 format_esp=0
 format_home=0
+encrypt_disk=0
 
 usage() {
-    printf '%s\n' "Usage: $0 --disk DEV --media DIR --username NAME --hostname NAME [--fs btrfs|ext4|xfs] [--timeshift|--no-timeshift] [--timezone ZONE] [--locale LOCALE] [--shell PATH] [--tier TIER] [--desktop-json FILE] [--root-part DEV] [--esp-part DEV] [--home-part DEV] [--format-root 0|1] [--format-esp 0|1] [--format-home 0|1]" >&2
+    printf '%s\n' "Usage: $0 --disk DEV --media DIR --username NAME --hostname NAME [--fs btrfs|ext4|xfs] [--timeshift|--no-timeshift] [--timezone ZONE] [--locale LOCALE] [--shell PATH] [--tier TIER] [--desktop-json FILE] [--root-part DEV] [--esp-part DEV] [--home-part DEV] [--format-root 0|1] [--format-esp 0|1] [--format-home 0|1] [--encrypt]" >&2
     exit 2
 }
 
@@ -55,6 +56,7 @@ while [ $# -gt 0 ]; do
         --format-root) format_root=$2; shift 2 ;;
         --format-esp) format_esp=$2; shift 2 ;;
         --format-home) format_home=$2; shift 2 ;;
+        --encrypt) encrypt_disk=1; shift ;;
         *) usage ;;
     esac
 done
@@ -97,6 +99,12 @@ required_bytes=$(cat "$media/setup/minimum-disk-bytes" 2>/dev/null || printf '85
 # --- Credentials (stdin, never argv) --------------------------------------
 IFS= read -r user_password || fail "Missing user password."
 IFS= read -r root_password || fail "Missing root password."
+luks_passphrase=
+if [ "$encrypt_disk" -eq 1 ]; then
+    command -v cryptsetup >/dev/null 2>&1 || fail "cryptsetup is required for drive encryption."
+    IFS= read -r luks_passphrase || fail "Missing encryption passphrase."
+    [ -n "$luks_passphrase" ] || fail "Encryption passphrase cannot be empty."
+fi
 
 # --- Partitioning ---------------------------------------------------------
 stage "PREPARINGDISK"
@@ -113,6 +121,8 @@ find_partition() {
 
 if [ -n "$root_part" ]; then
     [ -b "$root_part" ] || fail "Selected root partition $root_part is not a block device."
+    [ "$(/sbin/blockdev --getsize64 "$root_part")" -ge "$required_bytes" ] ||
+        fail "Selected root partition $root_part needs at least $required_bytes bytes."
     umount -R "$root_part" 2>/dev/null || :
     system=$root_part
     if [ -n "$esp_part" ]; then
@@ -146,6 +156,17 @@ PARTITIONS
 fi
 
 stage "FORMATTING"
+luks_raw_dev=
+luks_uuid=
+if [ "$encrypt_disk" -eq 1 ]; then
+    printf '%s' "$luks_passphrase" | cryptsetup luksFormat --type luks2 --batch-mode --key-file - "$system" ||
+        fail "Failed to format $system with LUKS2."
+    printf '%s' "$luks_passphrase" | cryptsetup open --key-file - "$system" cryptroot ||
+        fail "Failed to open LUKS2 volume $system."
+    luks_raw_dev=$system
+    luks_uuid=$(/sbin/blkid -c /dev/null -s UUID -o value "$luks_raw_dev" 2>/dev/null || :)
+    system=/dev/mapper/cryptroot
+fi
 if [ -z "$root_part" ] || [ "$format_esp" -eq 1 ] || [ "$(/sbin/blkid -c /dev/null -s TYPE -o value "$esp" 2>/dev/null || :)" != "vfat" ]; then
     /sbin/mkfs.fat -F 32 "$esp" >/dev/null
 fi
@@ -172,6 +193,10 @@ case "$root_fs" in
         fi
         if [ "$enable_timeshift" -eq 1 ]; then
             mount -t btrfs "$system" "$target"
+            if [ -e "$target/@" ] && [ "$format_root" -eq 0 ]; then
+                umount "$target" 2>/dev/null || :
+                fail "Selected root partition $system already contains a @ subvolume; enable Format on '/' or remove @ before reinstalling."
+            fi
             for subvol in @ @var @home @snapshots @domains; do
                 [ -e "$target/$subvol" ] || /sbin/btrfs subvolume create "$target/$subvol" >/dev/null
             done
@@ -580,31 +605,168 @@ case "$root_fs" in
         ;;
 esac
 
+gpu_mode=opensource
+if [ -r /run/quartz-gpu-mode ]; then
+    gpu_mode=$(cat /run/quartz-gpu-mode 2>/dev/null || printf 'opensource')
+fi
+has_nvidia_gpu=0
+for vfile in /sys/bus/pci/devices/*/vendor; do
+    [ -r "$vfile" ] || continue
+    if [ "$(cat "$vfile" 2>/dev/null || :)" = "0x10de" ]; then
+        has_nvidia_gpu=1
+        break
+    fi
+done
+has_nvidia_ko=0
+if find "$target/usr/lib/modules" -name 'nvidia.ko*' 2>/dev/null | grep -q .; then
+    has_nvidia_ko=1
+fi
+mkdir -p "$target/etc/modprobe.d" "$target/var/lib/quartz"
+if [ "$gpu_mode" = nvidia ] && [ "$has_nvidia_gpu" = 1 ] && [ "$has_nvidia_ko" = 1 ]; then
+    printf 'blacklist nouveau\noptions nvidia_drm modeset=1\n' >"$target/etc/modprobe.d/quartz-nvidia.conf"
+    gpu_kargs="nvidia-drm.modeset=1 modprobe.blacklist=nouveau"
+    if [ -f "$media/setup/netinstall" ] && [ -x "$target/usr/bin/pacman" ]; then
+        "$chroot_bin" "$target" /usr/bin/pacman -Sy --noconfirm --needed nvidia-utils cuda >/dev/null 2>&1 ||
+            printf '1\n' >"$target/var/lib/quartz/nvidia-compute-pending"
+    else
+        printf '1\n' >"$target/var/lib/quartz/nvidia-compute-pending"
+    fi
+else
+    printf 'blacklist nvidia\nblacklist nvidia_drm\nblacklist nvidia_modeset\nblacklist nvidia_uvm\n' >"$target/etc/modprobe.d/quartz-nvidia.conf"
+    gpu_kargs="modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm"
+    rm -f "$target/var/lib/quartz/nvidia-compute-pending"
+fi
+
+# Enable os-prober for future grub-mkconfig runs on the installed system.
+if [ -f "$target/etc/default/grub" ]; then
+    sed -i 's/^#\?GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' "$target/etc/default/grub"
+    grep -q '^GRUB_DISABLE_OS_PROBER=' "$target/etc/default/grub" ||
+        printf 'GRUB_DISABLE_OS_PROBER=false\n' >>"$target/etc/default/grub"
+fi
+
+# Probe other installed operating systems (Windows / other Linux distros) for GRUB.
+os_prober_entries=""
+probed_windows=0
+prober_cmd=""
+if [ -x "$target/usr/bin/os-prober" ]; then
+    prober_cmd="$chroot_bin $target /usr/bin/os-prober"
+elif command -v os-prober >/dev/null 2>&1; then
+    prober_cmd="os-prober"
+fi
+if [ -n "$prober_cmd" ]; then
+    while IFS=: read -r os_dev os_label os_short os_type; do
+        [ -n "$os_dev" ] || continue
+        safe_label=$(printf '%s' "${os_label:-$os_short}" | tr -dc '[:alnum:] ._()/-')
+        [ -n "$safe_label" ] || safe_label="Other OS"
+        case "$os_type" in
+            efi)
+                os_part=${os_dev%%@*}
+                os_efi=${os_dev#*@}
+                os_uuid=$(/sbin/blkid -c /dev/null -s UUID -o value "$os_part" 2>/dev/null || :)
+                if [ -n "$os_uuid" ] && [ -n "$os_efi" ] && [ "$os_efi" != "$os_dev" ]; then
+                    os_prober_entries="${os_prober_entries}menuentry '$safe_label' {
+    insmod fat
+    insmod chain
+    search --no-floppy --fs-uuid --set=root $os_uuid
+    chainloader $os_efi
+}
+"
+                    case "$os_efi" in
+                        *[Mm]icrosoft*) probed_windows=1 ;;
+                    esac
+                fi
+                ;;
+            linux)
+                [ "$os_dev" != "$system" ] || continue
+                os_uuid=$(/sbin/blkid -c /dev/null -s UUID -o value "$os_dev" 2>/dev/null || :)
+                if [ -n "$os_uuid" ]; then
+                    if command -v linux-boot-prober >/dev/null 2>&1; then
+                        lb_line=$(linux-boot-prober "$os_dev" 2>/dev/null | head -n 1 || :)
+                        if [ -n "$lb_line" ]; then
+                            lb_title=$(printf '%s' "$lb_line" | cut -d: -f3 | tr -dc '[:alnum:] ._()/-')
+                            lb_kernel=$(printf '%s' "$lb_line" | cut -d: -f4)
+                            lb_initrd=$(printf '%s' "$lb_line" | cut -d: -f5)
+                            lb_params=$(printf '%s' "$lb_line" | cut -d: -f6-)
+                            os_prober_entries="${os_prober_entries}menuentry '${lb_title:-$safe_label}' {
+    search --no-floppy --fs-uuid --set=root $os_uuid
+    linux $lb_kernel $lb_params
+"
+                            [ -n "$lb_initrd" ] && os_prober_entries="${os_prober_entries}    initrd $lb_initrd
+"
+                            os_prober_entries="${os_prober_entries}}
+"
+                        fi
+                    fi
+                fi
+                ;;
+        esac
+    done <<EOF
+$($prober_cmd 2>/dev/null || :)
+EOF
+fi
+if [ "$probed_windows" -eq 0 ]; then
+    esp_probe_dir=$(mktemp -d)
+    if mount -o ro "$esp" "$esp_probe_dir" 2>/dev/null; then
+        if [ -f "$esp_probe_dir/EFI/Microsoft/Boot/bootmgfw.efi" ]; then
+            esp_uuid=$(/sbin/blkid -c /dev/null -s UUID -o value "$esp" 2>/dev/null || :)
+            if [ -n "$esp_uuid" ]; then
+                os_prober_entries="${os_prober_entries}menuentry 'Windows Boot Manager' {
+    insmod fat
+    insmod chain
+    search --no-floppy --fs-uuid --set=root $esp_uuid
+    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+}
+"
+            fi
+        fi
+        umount "$esp_probe_dir" 2>/dev/null || :
+    fi
+    rmdir "$esp_probe_dir" 2>/dev/null || :
+fi
+grub_timeout=2
+[ -n "$os_prober_entries" ] && grub_timeout=5
+
+grub_initrd_line=
+grub_root_arg="root=PARTUUID=$root_partuuid"
+if [ "$encrypt_disk" -eq 1 ] && [ -n "$luks_uuid" ]; then
+    printf 'cryptroot UUID=%s none luks,discard\n' "$luks_uuid" >"$target/etc/crypttab"
+    grub_root_arg="cryptdevice=UUID=$luks_uuid:cryptroot root=/dev/mapper/cryptroot"
+    if [ -x "$target/usr/bin/mkinitcpio" ] && [ -d "$target/usr/lib/modules/$kernel" ]; then
+        if [ -f "$target/etc/mkinitcpio.conf" ]; then
+            sed -i 's/^HOOKS=.*/HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block encrypt filesystems fsck)/' "$target/etc/mkinitcpio.conf"
+        fi
+        "$chroot_bin" "$target" /usr/bin/mkinitcpio -k "$kernel" -g /boot/initramfs-quartz.img >/dev/null 2>&1 || :
+        [ -f "$target/boot/initramfs-quartz.img" ] && grub_initrd_line="    initrd ${boot_prefix}/boot/initramfs-quartz.img"
+    fi
+fi
+
 grub_cfg_body=$(cat <<GRUB
-insmod part_gpt
-insmod $fs_mod
-insmod ls
-insmod cat
-insmod echo
-insmod reboot
-insmod halt
-if [ "\$grub_platform" = "efi" ]; then
-    insmod efifwsetup
+if [ "\$grub_platform" != "efi" ]; then
+    insmod part_gpt
+    insmod $fs_mod
+    insmod ls
+    insmod cat
+    insmod echo
+    insmod reboot
+    insmod halt
 fi
 search --no-floppy --fs-uuid --set=root $root_uuid
-set timeout=2
+set timeout=$grub_timeout
 menuentry 'Quartz' {
-    linux ${boot_prefix}/boot/$kernel root=PARTUUID=$root_partuuid ${root_flags}rootwait rw
+    linux ${boot_prefix}/boot/$kernel $grub_root_arg ${root_flags}${gpu_kargs} rootwait rw
+${grub_initrd_line}
 }
 if [ -n "$root_flags" ]; then
     menuentry 'Quartz (Rollback - Last Known Good)' {
-        linux /@snapshots/last-good/boot/$kernel root=PARTUUID=$root_partuuid rootflags=subvol=@snapshots/last-good rootwait rw
+        linux /@snapshots/last-good/boot/$kernel $grub_root_arg rootflags=subvol=@snapshots/last-good rootwait rw
+${grub_initrd_line}
     }
 fi
 menuentry 'Quartz (Recovery - Multi-User)' {
-    linux ${boot_prefix}/boot/$kernel root=PARTUUID=$root_partuuid ${root_flags}rootwait rw systemd.unit=multi-user.target
+    linux ${boot_prefix}/boot/$kernel $grub_root_arg ${root_flags}rootwait rw systemd.unit=multi-user.target
+${grub_initrd_line}
 }
-if [ "\$grub_platform" = "efi" ]; then
+${os_prober_entries}if [ "\$grub_platform" = "efi" ]; then
     menuentry 'UEFI Firmware Settings' {
         fwsetup
     }
@@ -620,12 +782,29 @@ GRUB
 
 if [ -d /sys/firmware/efi ]; then
     [ -f "$media/boot/installed.efi" ] || fail "EFI bootloader image is missing from the installation medium."
-    for rel in "EFI/BOOT:BOOTX64.EFI" "EFI/QUARTZ:grubx64.efi"; do
+    use_shim=0
+    [ -f "$media/boot/efi/shimx64.efi" ] && [ -f "$media/boot/efi/mmx64.efi" ] && use_shim=1
+    for rel in "EFI/QUARTZ:grubx64.efi" "EFI/BOOT:BOOTX64.EFI"; do
         dir_part=${rel%%:*}
         file_part=${rel#*:}
         efi_dir="$target/boot/efi/$dir_part"
+        if [ "$dir_part" = "EFI/BOOT" ] && [ -n "$root_part" ] && [ -e "$efi_dir/$file_part" ]; then
+            continue
+        fi
         mkdir -p "$efi_dir"
-        cp "$media/boot/installed.efi" "$efi_dir/$file_part"
+        if [ "$use_shim" -eq 1 ]; then
+            if [ "$dir_part" = "EFI/BOOT" ]; then
+                cp "$media/boot/efi/shimx64.efi" "$efi_dir/$file_part"
+                cp "$media/boot/installed.efi" "$efi_dir/grubx64.efi"
+            else
+                cp "$media/boot/efi/shimx64.efi" "$efi_dir/shimx64.efi"
+                cp "$media/boot/installed.efi" "$efi_dir/$file_part"
+            fi
+            cp "$media/boot/efi/mmx64.efi" "$efi_dir/mmx64.efi"
+            [ -f "$media/boot/efi/MOK.cer" ] && cp "$media/boot/efi/MOK.cer" "$efi_dir/MOK.cer"
+        else
+            cp "$media/boot/installed.efi" "$efi_dir/$file_part"
+        fi
         if [ -d "$media/boot/grub/x86_64-efi" ]; then
             mkdir -p "$efi_dir/x86_64-efi"
             cp -f "$media/boot/grub/x86_64-efi/"*.mod "$efi_dir/x86_64-efi/" 2>/dev/null || :
@@ -649,7 +828,8 @@ part_size = int(pathlib.Path(f"/sys/class/block/{esp_name}/size").read_text().st
 p = partuuid.split("-")
 part_guid = struct.pack("<IHH", int(p[0], 16), int(p[1], 16), int(p[2], 16)) + bytes.fromhex(p[3] + p[4])
 desc = "Quartz".encode("utf-16-le") + b"\x00\x00"
-fpath = "\\EFI\\QUARTZ\\grubx64.efi".encode("utf-16-le") + b"\x00\x00"
+efi_boot_loader = "\\EFI\\QUARTZ\\shimx64.efi" if os.path.exists("$target/boot/efi/EFI/QUARTZ/shimx64.efi") else "\\EFI\\QUARTZ\\grubx64.efi"
+fpath = efi_boot_loader.encode("utf-16-le") + b"\x00\x00"
 dp = (
     struct.pack("<BBHIQQ", 0x04, 0x01, 42, part_num, part_start, part_size) + part_guid + b"\x02\x02"
     + struct.pack("<BBH", 0x04, 0x04, 4 + len(fpath)) + fpath

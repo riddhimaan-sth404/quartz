@@ -18,6 +18,34 @@ mount -t devpts -o gid=5,mode=620 devpts /dev/pts 2>/dev/null || :
 # Tools expect a machine id even without a session bus.
 [ -s /etc/machine-id ] || printf '%s\n' "$(cat /sys/class/dmi/id/product_uuid 2>/dev/null || date +%s)" >/etc/machine-id 2>/dev/null || :
 
+# Persist the chosen GPU driver mode from the boot menu and load NVIDIA modules only when an NVIDIA GPU is present.
+gpu_mode=opensource
+for arg in $(cat /proc/cmdline 2>/dev/null || :); do
+    case "$arg" in
+        quartz.gpu=nvidia) gpu_mode=nvidia ;;
+        quartz.gpu=opensource) gpu_mode=opensource ;;
+    esac
+done
+has_nvidia_gpu=0
+for vfile in /sys/bus/pci/devices/*/vendor; do
+    [ -r "$vfile" ] || continue
+    if [ "$(cat "$vfile" 2>/dev/null || :)" = "0x10de" ]; then
+        has_nvidia_gpu=1
+        break
+    fi
+done
+if [ "$gpu_mode" = nvidia ] && [ "$has_nvidia_gpu" != 1 ]; then
+    printf '1\n' >/run/quartz-nvidia-missing
+    gpu_mode=opensource
+fi
+printf '%s\n' "$gpu_mode" >/run/quartz-gpu-mode
+if [ "$gpu_mode" = nvidia ] && [ -x /sbin/modprobe ]; then
+    /sbin/modprobe nvidia 2>/dev/null || :
+    /sbin/modprobe nvidia_modeset 2>/dev/null || :
+    /sbin/modprobe nvidia_drm modeset=1 2>/dev/null || :
+    /sbin/modprobe nvidia_uvm 2>/dev/null || :
+fi
+
 # Tag input and DRM devices before the graphical session starts.
 if [ -x /usr/lib/systemd/systemd-udevd ]; then
     mkdir -p /run/udev
@@ -27,11 +55,23 @@ if [ -x /usr/lib/systemd/systemd-udevd ]; then
 fi
 
 attempt=0
+device=""
 while [ "$attempt" -lt 20 ]; do
-    device=$(/sbin/blkid -c /dev/null -L QUARTZ_ISO 2>/dev/null || :)
-    if [ -n "$device" ] && mount -t iso9660 -o ro "$device" /run/media; then
+    cand=$(/sbin/blkid -c /dev/null -L QUARTZ_ISO 2>/dev/null || :)
+    if [ -n "$cand" ] && { mount -t iso9660 -o ro "$cand" /run/media 2>/dev/null || mount -o ro "$cand" /run/media 2>/dev/null; }; then
+        device=$cand
         break
     fi
+    for cand in /dev/sr* /dev/sd* /dev/nvme*n*p* /dev/vd* /dev/mmcblk*p*; do
+        [ -b "$cand" ] || continue
+        if mount -o ro "$cand" /run/media 2>/dev/null; then
+            if [ -f /run/media/quartz.tar.zst ]; then
+                device=$cand
+                break 2
+            fi
+            umount /run/media 2>/dev/null || :
+        fi
+    done
     attempt=$((attempt + 1))
     sleep 1
 done

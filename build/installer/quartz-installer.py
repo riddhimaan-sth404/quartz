@@ -2213,6 +2213,8 @@ def backend_command(plan: "ApplyPlan") -> list[str]:
     if plan.home_part:
         command += ["--home-part", plan.home_part]
         command += ["--format-home", "1" if plan.format_home else "0"]
+    if plan.encrypt_disk:
+        command.append("--encrypt")
     return command
 
 
@@ -2227,6 +2229,8 @@ class ApplyPlan:
     format_root: bool = True
     format_esp: bool = True
     format_home: bool = False
+    encrypt_disk: bool = False
+    encrypt_passphrase: str = ""
     timezone: str = "UTC"
     locale: str = "en_US.UTF-8"
     username: str = ""
@@ -4559,6 +4563,13 @@ class InstallerWindow(Gtk.ApplicationWindow):
             "Configure your system using the steps on the left, then review and install.",
         )
 
+        if os.path.exists("/run/quartz-nvidia-missing"):
+            warn = self._section(
+                "No NVIDIA GPU detected",
+                "You selected the NVIDIA proprietary boot option, but no NVIDIA GPU was found. Falling back to open-source drivers.",
+            )
+            box.append(warn)
+
         cols = Gtk.Grid(column_homogeneous=True, column_spacing=14, row_spacing=12)
 
         left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, hexpand=True)
@@ -4619,6 +4630,12 @@ class InstallerWindow(Gtk.ApplicationWindow):
             grid.attach(value_label, 2, r_idx, 1, 1)
         overview.append(grid)
         overview_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        if is_live and shutil.which("wpa_supplicant") and shutil.which("iw"):
+            wifi_btn = Gtk.Button(label="Connect to Wi-Fi")
+            wifi_btn.add_css_class("quartz-link-btn")
+            wifi_btn.set_tooltip_text("Connect a wireless network interface for online install")
+            wifi_btn.connect("clicked", lambda _b: self._open_wifi_dialog())
+            overview_actions.append(wifi_btn)
         overview_actions.append(Gtk.Box(hexpand=True))
         copy_report = Gtk.Button(label="Copy system report")
         copy_report.add_css_class("quartz-link-btn")
@@ -5009,6 +5026,34 @@ class InstallerWindow(Gtk.ApplicationWindow):
             [("btrfs", "Btrfs (Timeshift)"), ("ext4", "ext4"), ("xfs", "XFS")]
         )
         fs_card.append(self._labeled_control("Root filesystem", self.fs_seg))
+
+        enc_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        enc_lbl = Gtk.Label(label="Encrypt system drive (LUKS2)", xalign=0, hexpand=True)
+        self.encrypt_switch = Gtk.Switch()
+        self.encrypt_switch.set_valign(Gtk.Align.CENTER)
+        enc_row.append(enc_lbl)
+        enc_row.append(self.encrypt_switch)
+        fs_card.append(enc_row)
+
+        self.encrypt_pass_entry = FloatingEntry(
+            "Encryption passphrase",
+            placeholder="At least 8 characters",
+            validator=lambda v: (True, "")
+            if not self.encrypt_switch.get_active() or len(v) >= 8
+            else (False, "Use at least 8 characters for LUKS2 encryption."),
+            help_text="Required at every boot to unlock the system drive.",
+        )
+        self.encrypt_pass_entry.entry.set_visibility(False)
+        self.encrypt_pass_entry.entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.encrypt_pass_entry.set_visible(False)
+        self.encrypt_pass_entry.entry.connect("changed", lambda _e: self._validate_inputs())
+
+        def _on_encrypt_toggled(sw, _param) -> None:
+            self.encrypt_pass_entry.set_visible(sw.get_active())
+            self._validate_inputs()
+
+        self.encrypt_switch.connect("notify::active", _on_encrypt_toggled)
+        fs_card.append(self.encrypt_pass_entry)
         right_col.append(fs_card)
 
         self.custom_root_part = ""
@@ -5553,6 +5598,100 @@ class InstallerWindow(Gtk.ApplicationWindow):
                 break
         self._sync_appearance_preview()
 
+    def _open_wifi_dialog(self) -> None:
+        ifaces = []
+        try:
+            for name in sorted(os.listdir("/sys/class/net")):
+                if os.path.isdir(f"/sys/class/net/{name}/wireless"):
+                    ifaces.append(name)
+        except OSError:
+            pass
+        dlg = Gtk.Window(transient_for=self, modal=True, title="Connect to Wi-Fi")
+        dlg.set_default_size(420, 260)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
+
+        if not ifaces:
+            box.append(Gtk.Label(label="No wireless network interfaces were detected.", xalign=0, wrap=True))
+            close_b = Gtk.Button(label="Close")
+            close_b.connect("clicked", lambda _b: dlg.close())
+            box.append(close_b)
+            dlg.set_child(box)
+            dlg.present()
+            return
+
+        iface_dd = Gtk.DropDown.new_from_strings(ifaces)
+        ssid_entry = Gtk.Entry(placeholder_text="Network SSID")
+        pass_entry = Gtk.PasswordEntry()
+        pass_entry.set_show_peek_icon(True)
+        status_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        status_lbl.add_css_class("quartz-muted")
+
+        box.append(Gtk.Label(label="Wireless interface", xalign=0))
+        box.append(iface_dd)
+        box.append(Gtk.Label(label="Wi-Fi SSID", xalign=0))
+        box.append(ssid_entry)
+        box.append(Gtk.Label(label="Passphrase (leave blank for open network)", xalign=0))
+        box.append(pass_entry)
+        box.append(status_lbl)
+
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        cancel_b = Gtk.Button(label="Cancel")
+        cancel_b.connect("clicked", lambda _b: dlg.close())
+        conn_b = Gtk.Button(label="Connect")
+        conn_b.add_css_class("suggested-action")
+        btns.append(cancel_b)
+        btns.append(conn_b)
+        box.append(btns)
+        dlg.set_child(box)
+
+        def do_connect(_b) -> None:
+            iface = ifaces[iface_dd.get_selected()]
+            ssid = ssid_entry.get_text().strip()
+            psk = pass_entry.get_text()
+            if not ssid:
+                status_lbl.set_text("Enter an SSID.")
+                return
+            conn_b.set_sensitive(False)
+            status_lbl.set_text(f"Connecting {iface} to {ssid}...")
+
+            def worker() -> None:
+                subprocess.run(["ip", "link", "set", iface, "up"], check=False)
+                cfg = "/run/quartz-wpa.conf"
+                with open(cfg, "w", encoding="utf-8") as fh:
+                    if psk:
+                        res = subprocess.run(["wpa_passphrase", ssid, psk], capture_output=True, text=True, check=False)
+                        fh.write(res.stdout)
+                    else:
+                        fh.write(f'network={{\n    ssid="{ssid}"\n    key_mgmt=NONE\n}}\n')
+                subprocess.run(["pkill", "-f", f"wpa_supplicant.*{iface}"], check=False)
+                subprocess.run(["wpa_supplicant", "-B", "-i", iface, "-c", cfg], check=False)
+                dhcp = subprocess.run(
+                    ["udhcpc", "-t", "5", "-T", "2", "-n", "-q", "-i", iface, "-s", "/etc/udhcpc.script"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                GLib.idle_add(finish, dhcp.returncode == 0, dhcp.stderr.strip())
+
+            def finish(ok: bool, err: str) -> bool:
+                if ok:
+                    status_lbl.set_text(f"Connected {iface} to {ssid}.")
+                    GLib.timeout_add(900, lambda: (dlg.close(), False)[1])
+                else:
+                    conn_b.set_sensitive(True)
+                    status_lbl.set_text(f"Connection failed: {err or 'check SSID/passphrase'}")
+                return False
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        conn_b.connect("clicked", do_connect)
+        pin_tree_cursors(dlg)
+        dlg.present()
+
     def _copy_system_report(self, _button=None) -> None:
         storage = read_storage_info()
         mem_total, mem_avail = _read_proc_meminfo()
@@ -5788,6 +5927,11 @@ class InstallerWindow(Gtk.ApplicationWindow):
             return (
                 self.selected_disk is not None
                 and self.disk_confirm.get_text() == self.selected_disk.path
+                and (
+                    not getattr(self, "encrypt_switch", None)
+                    or not self.encrypt_switch.get_active()
+                    or len(self.encrypt_pass_entry.get_text()) >= 8
+                )
             )
         if page == "account":
             return self._account_valid()
@@ -6981,6 +7125,8 @@ class InstallerWindow(Gtk.ApplicationWindow):
             format_root=getattr(self, "custom_format_root", True),
             format_esp=getattr(self, "custom_format_esp", True),
             format_home=getattr(self, "custom_format_home", False),
+            encrypt_disk=bool(getattr(self, "encrypt_switch", None) and self.encrypt_switch.get_active()),
+            encrypt_passphrase=self.encrypt_pass_entry.get_text() if getattr(self, "encrypt_switch", None) and self.encrypt_switch.get_active() else "",
             timezone=TIMEZONES[tz_idx],
             locale=LOCALES[loc_idx][0],
             username=self.username_entry.get_text(),
@@ -7082,7 +7228,10 @@ class InstallerWindow(Gtk.ApplicationWindow):
                 return
             if proc.stdin is not None:
                 try:
-                    proc.stdin.write(f"{plan.user_password}\n{plan.root_password}\n")
+                    creds = f"{plan.user_password}\n{plan.root_password}\n"
+                    if plan.encrypt_disk:
+                        creds += f"{plan.encrypt_passphrase}\n"
+                    proc.stdin.write(creds)
                     proc.stdin.flush()
                 except OSError:
                     pass

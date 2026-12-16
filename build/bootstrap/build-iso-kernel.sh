@@ -34,7 +34,7 @@ kmake=(make --no-print-directory -C "$source_dir" O="$obj")
 "${kmake[@]}" x86_64_defconfig >&2
 config=("$source_dir/scripts/config" --file "$obj/.config")
 "${config[@]}" --set-str LOCALVERSION -quartz --disable LOCALVERSION_AUTO \
-    --disable MODULES --disable DEBUG_INFO --enable DEBUG_INFO_NONE
+    --enable MODULES --enable MODULE_UNLOAD --disable DEBUG_INFO --enable DEBUG_INFO_NONE
 for option in "${iso_kernel_configs[@]}" "${iso_guest_configs[@]}"; do
     "${config[@]}" --enable "$option"
 done
@@ -43,8 +43,8 @@ for option in "${iso_kernel_configs[@]}" "${iso_guest_configs[@]}"; do
     grep -qx "CONFIG_$option=y" "$obj/.config" ||
         { echo "ISO kernel could not enable CONFIG_$option." >&2; exit 1; }
 done
-grep -qx '# CONFIG_MODULES is not set' "$obj/.config"
-"${kmake[@]}" -j"$jobs" bzImage >&2
+grep -qx 'CONFIG_MODULES=y' "$obj/.config"
+"${kmake[@]}" -j"$jobs" bzImage modules modules_prepare >&2
 release=$("${kmake[@]}" -s kernelrelease)
 [[ $release == "$iso_kernel_version-quartz" ]] ||
     { echo "Unexpected ISO kernel release: $release" >&2; exit 1; }
@@ -53,4 +53,6 @@ mkdir -p "$result"
 install -m644 "$obj/.config" "$result/config"
 install -m644 "$obj/arch/x86/boot/bzImage" "$result/vmlinuz.partial"
 mv "$result/vmlinuz.partial" "$result/vmlinuz"
+rm -rf "$result/modroot"
+"${kmake[@]}" INSTALL_MOD_PATH="$result/modroot" modules_install >&2
 printf '%s\n' "$result"

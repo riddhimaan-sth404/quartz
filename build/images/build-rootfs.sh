@@ -46,6 +46,9 @@ done
 install -Dm755 desktop/quartz-security-center.py "$stage/usr/bin/quartz-security-center"
 install -Dm644 desktop/org.quartz.SecurityCenter.desktop "$stage/usr/share/applications/org.quartz.SecurityCenter.desktop"
 install -Dm755 desktop/quartz-cpu-tune.sh "$stage/usr/libexec/quartz-cpu-tune.sh"
+install -Dm755 desktop/quartz-nvidia-extras.py "$stage/usr/bin/quartz-nvidia-extras"
+install -Dm755 desktop/quartz-install-nvidia-extras.sh "$stage/usr/libexec/quartz-install-nvidia-extras.sh"
+install -Dm644 desktop/org.quartz.NvidiaExtras.desktop "$stage/etc/xdg/autostart/org.quartz.NvidiaExtras.desktop"
 install -Dm644 desktop/quartz-logo.svg "$stage/usr/share/pixmaps/quartz-logo.svg"
 install -Dm644 desktop/quartz-avatar.png "$stage/usr/share/pixmaps/quartz-avatar.png"
 install -Dm644 /dev/stdin "$stage/usr/share/glib-2.0/schemas/99_quartz.gschema.override" <<'SCHEMA'

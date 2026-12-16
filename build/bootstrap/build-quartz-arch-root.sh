@@ -41,7 +41,7 @@ printf 'Using mirror: %s\n' "$mirror"
 sudo pacstrap -C /tmp/quartz-pacman.conf -G -M "$root" \
     base base-devel systemd linux linux-firmware btrfs-progs e2fsprogs \
     xfsprogs dosfstools networkmanager gnome gnome-control-center gdm \
-    gtk4 python-gobject grub efibootmgr sudo
+    gtk4 python-gobject grub efibootmgr os-prober sudo
 
 sudo tee "$root/etc/os-release" >/dev/null <<'EOF'
 NAME="Quartz"

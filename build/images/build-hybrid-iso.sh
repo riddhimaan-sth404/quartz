@@ -32,8 +32,8 @@ kernel="vmlinuz-$iso_kernel_version-quartz"
     die "Expected a compiled $iso_kernel_version-quartz ISO kernel."
 [[ $(dd if="$kernel_dir/vmlinuz" bs=1 skip=514 count=4 status=none) == HdrS ]] ||
     die "The ISO kernel is missing its x86 boot protocol header."
-grep -qx '# CONFIG_MODULES is not set' "$kernel_dir/config" ||
-    die "The ISO kernel must use built-in drivers."
+grep -Eq '^(CONFIG_MODULES=y|# CONFIG_MODULES is not set)$' "$kernel_dir/config" ||
+    die "The ISO kernel config is missing module policy."
 for config in "${iso_kernel_configs[@]}" "${iso_guest_configs[@]}"; do
     grep -qx "CONFIG_$config=y" "$kernel_dir/config" || die "ISO requires built-in CONFIG_$config."
 done
@@ -87,6 +87,9 @@ copy_with_deps() {
 for binary in blkid blockdev btrfs cfdisk chroot findmnt lsblk mkfs.btrfs mkfs.xfs mke2fs mkfs.fat mkswap mountpoint sfdisk tar wipefs zstd; do
     copy_with_deps "$(command -v "$binary")" "$initrd/sbin/$binary"
 done
+if command -v cryptsetup >/dev/null 2>&1; then
+    copy_with_deps "$(command -v cryptsetup)" "$initrd/sbin/cryptsetup"
+fi
 
 
 if [[ -f /etc/mke2fs.conf ]]; then cp /etc/mke2fs.conf "$initrd/etc/"; fi
@@ -104,9 +107,40 @@ for wallpaper in "$repo"/build/installer/wallpapers/quartz-*.png "$repo"/build/i
     install -Dm644 "$wallpaper" "$initrd/usr/share/quartz/installer/wallpapers/${wallpaper##*/}"
 done
 
+shim_dir=${QUARTZ_SHIM_DIR:-$HOME/.cache/quartz-shim}
+mok_dir=${QUARTZ_MOK_DIR:-$HOME/.cache/quartz-mok}
+secure_boot_ready=0
+if [[ -f $shim_dir/shimx64.efi && -f $shim_dir/mmx64.efi ]] && command -v sbsign >/dev/null && command -v openssl >/dev/null; then
+    mkdir -p "$mok_dir"
+    if [[ ! -f $mok_dir/MOK.key || ! -f $mok_dir/MOK.crt ]]; then
+        openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 \
+            -subj "/CN=Quartz OS Secure Boot MOK/" \
+            -keyout "$mok_dir/MOK.key" -out "$mok_dir/MOK.crt" >/dev/null 2>&1
+        chmod 600 "$mok_dir/MOK.key"
+    fi
+    if [[ ! -f $mok_dir/MOK.cer ]]; then
+        openssl x509 -in "$mok_dir/MOK.crt" -outform DER -out "$mok_dir/MOK.cer"
+    fi
+    secure_boot_ready=1
+fi
+
 cp "$kernel_dir/vmlinuz" "$iso/boot/vmlinuz"
+if [[ $secure_boot_ready == 1 ]]; then
+    sbsign --key "$mok_dir/MOK.key" --cert "$mok_dir/MOK.crt" \
+        --output "$iso/boot/vmlinuz.signed" "$iso/boot/vmlinuz"
+    mv "$iso/boot/vmlinuz.signed" "$iso/boot/vmlinuz"
+fi
 cp "$kernel_dir/config" "$iso/boot/kernel-config"
 printf '%s\n' "$kernel" >"$iso/boot/kernel-name"
+if [[ -d "$root/usr/lib/modules/$kernel" ]]; then
+    mkdir -p "$initrd/usr/lib/modules/$kernel"
+    for f in "$root/usr/lib/modules/$kernel"/modules.*; do
+        [[ -e $f ]] && cp -a "$f" "$initrd/usr/lib/modules/$kernel/"
+    done
+    if [[ -d "$root/usr/lib/modules/$kernel/extramodules" ]]; then
+        cp -a "$root/usr/lib/modules/$kernel/extramodules" "$initrd/usr/lib/modules/$kernel/"
+    fi
+fi
 
 # ISO/OS identification: lets VMware, VirtualBox and libosinfo classify the
 # medium as Quartz Linux instead of generic "other Linux (64-bit)".
@@ -171,7 +205,7 @@ if [[ $netinstall == 1 ]]; then
         gnome-text-editor gnome-calculator gnome-disk-utility xdg-desktop-portal-gnome \
         xdg-desktop-portal-gtk networkmanager wpa_supplicant linux-firmware wireless-regdb \
         pipewire wireplumber polkit-gnome gnome-keyring firefox \
-        sudo nano less file unzip zip htop git curl wget \
+        sudo nano less file unzip zip htop git curl wget os-prober \
         adwaita-icon-theme adwaita-cursors hicolor-icon-theme librsvg glycin \
         >"$iso/setup/desktop-packages.txt"
     alpm_stage=$stage/alpm-bootstrap
@@ -219,20 +253,23 @@ rm -f "$stage/payload.tar"
 
 cat >"$iso/boot/grub/grub.cfg" <<'GRUB'
 set timeout=3
-insmod ls
-insmod cat
-insmod echo
-insmod reboot
-insmod halt
-if [ "$grub_platform" = "efi" ]; then
-    insmod efifwsetup
+if [ "$grub_platform" != "efi" ]; then
+    insmod ls
+    insmod cat
+    insmod echo
+    insmod reboot
+    insmod halt
 fi
-menuentry 'Install Quartz' {
-    linux /boot/vmlinuz quartz.install=1 quiet loglevel=3
+menuentry 'Install Quartz (Open Source drivers)' {
+    linux /boot/vmlinuz quartz.install=1 quartz.gpu=opensource modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm quiet loglevel=3
+    initrd /boot/installer.gz
+}
+menuentry 'Install Quartz (NVIDIA proprietary drivers)' {
+    linux /boot/vmlinuz quartz.install=1 quartz.gpu=nvidia modprobe.blacklist=nouveau nvidia-drm.modeset=1 quiet loglevel=3
     initrd /boot/installer.gz
 }
 menuentry 'Install Quartz (Unattended profile)' {
-    linux /boot/vmlinuz quartz.install=1 quartz.auto=1 quiet loglevel=3
+    linux /boot/vmlinuz quartz.install=1 quartz.gpu=opensource quartz.auto=1 quiet loglevel=3
     initrd /boot/installer.gz
 }
 if [ "$grub_platform" = "efi" ]; then
@@ -268,7 +305,16 @@ done
 [[ -f "$bios_modules/moddep.lst" ]] && install -Dm644 "$bios_modules/moddep.lst" "$iso/boot/grub/i386-pc/moddep.lst"
 grub2-mkstandalone -d "$efi_modules" -O x86_64-efi -o "$iso/boot/installed.efi" \
     --locales='' --fonts='' --install-modules="${avail_efi_mods# }" \
-    --modules='part_gpt fat normal configfile ls cat echo reboot halt efifwsetup' "boot/grub/grub.cfg=$stage/installed-grub.cfg"
+    --modules="part_gpt fat normal configfile ls cat echo reboot halt efifwsetup search search_fs_uuid linux chain btrfs ext2 xfs luks cryptodisk" "boot/grub/grub.cfg=$stage/installed-grub.cfg"
+if [[ $secure_boot_ready == 1 ]]; then
+    sbsign --key "$mok_dir/MOK.key" --cert "$mok_dir/MOK.crt" \
+        --output "$iso/boot/installed.efi.signed" "$iso/boot/installed.efi"
+    mv "$iso/boot/installed.efi.signed" "$iso/boot/installed.efi"
+    mkdir -p "$iso/boot/efi"
+    install -m644 "$shim_dir/shimx64.efi" "$iso/boot/efi/shimx64.efi"
+    install -m644 "$shim_dir/mmx64.efi" "$iso/boot/efi/mmx64.efi"
+    install -m644 "$mok_dir/MOK.cer" "$iso/boot/efi/MOK.cer"
+fi
 (cd "$iso" && sha256sum boot/installed.efi) >"$stage/bootloader.sha256"
 cat "$stage/bootloader.sha256" >>"$initrd/payload.sha256"
 (cd "$initrd" && find . -print0 | cpio --quiet --null -o -H newc) |
@@ -276,5 +322,47 @@ cat "$stage/bootloader.sha256" >>"$initrd/payload.sha256"
 mkdir -- "$out"
 # The fixed ISO volume label is used by hypervisor unattended-install detectors.
 grub2-mkrescue -o "$out/quartz.iso.partial" -volid QUARTZ_ISO -appid QUARTZ_ISO -publisher "Quartz Project" -preparer "Quartz Build System" "$iso"
-mv "$out/quartz.iso.partial" "$out/quartz.iso"
-(cd "$out" && sha256sum quartz.iso > SHA256SUMS)
+if [[ $secure_boot_ready == 1 ]]; then
+    cat >"$stage/live-grub.cfg" <<'LIVEGRUB'
+search --no-floppy --set=root --file /boot/grub/grub.cfg
+set prefix=($root)/boot/grub
+configfile ($root)/boot/grub/grub.cfg
+LIVEGRUB
+    grub2-mkstandalone -d "$efi_modules" -O x86_64-efi -o "$stage/live-grubx64.efi" \
+        --locales='' --fonts='' --install-modules="${avail_efi_mods# }" \
+        --modules="iso9660 part_gpt part_msdos fat normal configfile ls cat echo reboot halt efifwsetup search search_fs_file linux all_video efi_gop efi_uga" \
+        "boot/grub/grub.cfg=$stage/live-grub.cfg"
+    sbsign --key "$mok_dir/MOK.key" --cert "$mok_dir/MOK.crt" \
+        --output "$stage/live-grubx64.efi.signed" "$stage/live-grubx64.efi"
+    mv "$stage/live-grubx64.efi.signed" "$stage/live-grubx64.efi"
+
+    truncate -s 16M "$stage/efi.img"
+    mkfs.fat -F 16 -n QUARTZEFI "$stage/efi.img" >/dev/null
+    mmd -i "$stage/efi.img" ::/EFI ::/EFI/BOOT
+    mcopy -i "$stage/efi.img" "$shim_dir/shimx64.efi" ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i "$stage/efi.img" "$stage/live-grubx64.efi" ::/EFI/BOOT/grubx64.efi
+    mcopy -i "$stage/efi.img" "$shim_dir/mmx64.efi" ::/EFI/BOOT/mmx64.efi
+    mcopy -i "$stage/efi.img" "$mok_dir/MOK.cer" ::/EFI/BOOT/MOK.cer
+
+    xorriso -indev "$out/quartz.iso.partial" -outdev "$out/quartz.iso.sb" \
+        -boot_image any discard \
+        -update "$stage/efi.img" /efi.img \
+        -boot_image grub grub2_mbr="$bios_modules/boot_hybrid.img" \
+        -boot_image grub bin_path=/boot/grub/i386-pc/eltorito.img \
+        -boot_image grub grub2_boot_info=on \
+        -boot_image any next \
+        -boot_image any efi_path=/efi.img \
+        -boot_image any platform_id=0xef \
+        -boot_image any appended_part_as=gpt \
+        -append_partition 2 0xef "$stage/efi.img" >/dev/null 2>&1
+    mv "$out/quartz.iso.sb" "$out/quartz.iso.partial"
+fi
+iso_version=${QUARTZ_VERSION:-0.1.0}
+iso_type=${QUARTZ_RELEASE_TYPE:-beta}
+iso_date=${QUARTZ_BUILD_DATE:-$(date +%Y%m%d)}
+iso_arch=${QUARTZ_ARCH:-$(uname -m)}
+iso_name="Quartz-${iso_version}-${iso_type}-${iso_date}-${iso_arch}.iso"
+
+mv "$out/quartz.iso.partial" "$out/$iso_name"
+(cd "$out" && sha256sum "$iso_name" > SHA256SUMS)
+printf '%s\n' "$out/$iso_name"

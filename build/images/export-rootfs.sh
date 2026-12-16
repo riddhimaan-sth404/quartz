@@ -18,7 +18,9 @@ for arg in "${@:2}"; do
         --omit-kernel)
             kernel_excludes=(
                 '--exclude=./boot/vmlinuz-*' '--exclude=./boot/config-*'
-                '--exclude=./boot/System.map-*' '--exclude=./usr/lib/modules' '--exclude=./lib/modules'
+                '--exclude=./boot/System.map-*' '--exclude=./boot/initramfs-*.img'
+                '--exclude=./usr/lib/modules/*/build' '--exclude=./usr/lib/modules/*/source'
+                '--exclude=./lib/modules/*/build' '--exclude=./lib/modules/*/source'
             )
             ;;
         --omit-store)
@@ -49,6 +51,9 @@ exec tar -C "$root" --one-file-system "${owner_flags[@]}" --xattrs --acls \
     --exclude=./usr/lib/gcc --exclude=./usr/lib/guile \
     --exclude='./usr/lib/libwebkit2gtk-4.1*' --exclude='./usr/lib/libjavascriptcoregtk-4.1*' \
     --exclude='./usr/lib/webkit2gtk-4.1' \
+    --exclude='./usr/lib/libnvidia-ngx*' --exclude='./usr/lib/libnvoptix*' \
+    --exclude='./usr/lib/libnvidia-rtcore*' --exclude='./usr/lib/libnvcuvid*' \
+    --exclude='./usr/lib/libnvidia-opticalflow*' --exclude='./usr/lib/libnvidia-ptxjitcompiler*' \
     --exclude='./usr/share/locale/[a-df-z]*' --exclude='./usr/share/locale/e[a-mo-z]*' \
     --exclude=./etc/machine-id --exclude=./var/lib/dbus/machine-id \
     --exclude=./var/lib/systemd/random-seed -cf - .
