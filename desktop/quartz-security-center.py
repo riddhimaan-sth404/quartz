@@ -71,7 +71,7 @@ button {
     background-color: @button_bg_color;
     color: @window_fg_color;
     border: 1px solid @borders;
-    border-radius: 8px;
+    border-radius: 12px;
     box-shadow: none;
     outline: none;
     transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -82,10 +82,10 @@ button {
 button:hover {
     background-color: @button_hover_color;
     border-color: #3a3e4b;
-    transform: scale(1.035);
+    transform: scale(1.015);
 }
 button:active {
-    transform: scale(0.955);
+    transform: scale(0.97);
     transition: transform 70ms cubic-bezier(0.22, 1, 0.36, 1),
                 background-color 70ms ease;
 }
@@ -103,17 +103,17 @@ headerbar button {
     background-color: transparent;
     color: #9ca3af;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 10px;
     box-shadow: none;
 }
 headerbar button:hover {
     background-color: @view_hover_color;
     color: @window_fg_color;
     border-color: transparent;
-    transform: scale(1.05);
+    transform: scale(1.03);
 }
 headerbar button:active {
-    transform: scale(0.93);
+    transform: scale(0.95);
 }
 .header-breadcrumb {
     font-size: 13px;
@@ -135,7 +135,7 @@ headerbar button:active {
     background-color: #202229;
     color: #f3f4f6;
     border: 1px solid #30333e;
-    border-radius: 8px;
+    border-radius: 12px;
     padding: 7px 12px;
     font-size: 13px;
     font-weight: 600;
@@ -154,7 +154,7 @@ headerbar button:active {
     background: transparent;
 }
 .nav-list row {
-    border-radius: 8px;
+    border-radius: 11px;
     border: 1px solid transparent;
     padding: 1px 2px;
     margin: 1px 0;
@@ -232,10 +232,10 @@ settings-page,
 }
 .settings-page .card {
     background-color: @card_bg_color;
-    border-radius: 12px;
+    border-radius: 16px;
 }
 .settings-page .hero {
-    border-radius: 12px;
+    border-radius: 16px;
 }
 .settings-page .status-bar,
 .settings-page headerbar {
@@ -255,7 +255,7 @@ settings-page,
 .card {
     background-color: @card_bg_color;
     border: 1px solid @borders;
-    border-radius: 12px;
+    border-radius: 16px;
     padding: 16px;
     box-shadow: none;
     transition: border-color 160ms ease, background-color 160ms ease;
@@ -266,7 +266,7 @@ settings-page,
 .hero {
     background-color: @card_bg_color;
     border: 1px solid @borders;
-    border-radius: 12px;
+    border-radius: 16px;
     padding: 20px 22px;
 }
 .hero-title {
