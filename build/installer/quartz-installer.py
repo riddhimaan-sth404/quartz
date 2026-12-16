@@ -107,6 +107,80 @@ ACCENTS = [
     ("slate", "#64748B"),
 ]
 
+DESKTOP_CHOICES = [
+    (
+        "gnome",
+        "Desktop Environments",
+        "GNOME (Default)",
+        "Wayland desktop with GDM and Quartz controls",
+        ("gdm", "gnome-shell", "gnome-control-center", "nautilus", "xdg-desktop-portal-gnome", "pipewire", "wireplumber"),
+        "gdm",
+    ),
+    (
+        "kde",
+        "Desktop Environments",
+        "KDE Plasma",
+        "Feature-rich Wayland desktop with SDDM",
+        ("sddm", "plasma-desktop", "konsole", "dolphin", "xdg-desktop-portal-kde", "pipewire", "wireplumber"),
+        "sddm",
+    ),
+    (
+        "xfce",
+        "Desktop Environments",
+        "XFCE",
+        "Lightweight traditional desktop with LightDM",
+        ("lightdm", "lightdm-gtk-greeter", "xfce4", "xfce4-goodies", "pipewire", "wireplumber"),
+        "lightdm",
+    ),
+    (
+        "cinnamon",
+        "Desktop Environments",
+        "Cinnamon",
+        "Classic desktop layout with LightDM",
+        ("lightdm", "lightdm-gtk-greeter", "cinnamon", "nemo", "pipewire", "wireplumber"),
+        "lightdm",
+    ),
+    (
+        "hyprland",
+        "Window Managers",
+        "Hyprland",
+        "Dynamic tiling Wayland compositor",
+        ("sddm", "hyprland", "waybar", "wofi", "foot", "xdg-desktop-portal-hyprland", "pipewire", "wireplumber"),
+        "sddm",
+    ),
+    (
+        "sway",
+        "Window Managers",
+        "Sway",
+        "i3-compatible Wayland tiling compositor",
+        ("sddm", "sway", "waybar", "foot", "xdg-desktop-portal-wlr", "pipewire", "wireplumber"),
+        "sddm",
+    ),
+    (
+        "i3",
+        "Window Managers",
+        "i3wm",
+        "Minimal X11 tiling window manager",
+        ("lightdm", "lightdm-gtk-greeter", "i3-wm", "i3status", "dmenu", "xorg-server", "pipewire", "wireplumber"),
+        "lightdm",
+    ),
+    (
+        "none",
+        "Headless",
+        "No Desktop (TTY / Server)",
+        "Minimal CLI system booting to multi-user.target",
+        (),
+        "",
+    ),
+]
+
+
+def desktop_choice_by_id(desktop_id: str) -> tuple[str, str, str, str, tuple[str, ...], str]:
+    for entry in DESKTOP_CHOICES:
+        if entry[0] == desktop_id:
+            return entry
+    return DESKTOP_CHOICES[0]
+
 
 _CSS_TEMPLATE = Template(
     """
@@ -197,6 +271,14 @@ window {
     border-right: 1px solid $hairline;
     border-top-left-radius: 14px;
     border-bottom-left-radius: 14px;
+    padding: 18px 14px;
+}
+
+.quartz-right-pane {
+    background-color: #0D0D10;
+    border-left: 1px solid $hairline;
+    border-top-right-radius: 14px;
+    border-bottom-right-radius: 14px;
     padding: 18px 14px;
 }
 
@@ -1241,6 +1323,7 @@ def build_css(tokens: Tokens = T, amoled: bool = False, light: bool = False) -> 
 .quartz-canvas-base,
 .quartz-scrim,
 .quartz-left-pane,
+.quartz-right-pane,
 .quartz-shell,
 .quartz-main,
 .quartz-topbar,
@@ -1248,6 +1331,7 @@ def build_css(tokens: Tokens = T, amoled: bool = False, light: bool = False) -> 
 .quartz-footer { background-color: #FFFFFF; background-image: none; color: #09090B; }
 .quartz-shell { border-color: #E4E4E7; box-shadow: none; }
 .quartz-left-pane { border-right: 1px solid #E4E4E7; }
+.quartz-right-pane { border-left: 1px solid #E4E4E7; }
 .quartz-topbar,
 .quartz-context-rail { border-bottom: 1px solid #E4E4E7; }
 .quartz-footer { border-top: 1px solid #E4E4E7; }
@@ -1316,12 +1400,14 @@ label { color: #09090B; }
 .quartz-canvas-base,
 .quartz-scrim,
 .quartz-left-pane,
+.quartz-right-pane,
 .quartz-shell,
 .quartz-main,
 .quartz-topbar,
 .quartz-context-rail,
 .quartz-footer { background-color: #000000; background-image: none; }
 .quartz-left-pane { border-right: 1px solid #1C1C1F; }
+.quartz-right-pane { border-left: 1px solid #1C1C1F; }
 .quartz-topbar,
 .quartz-context-rail { border-bottom: 1px solid #1C1C1F; }
 .quartz-footer { border-top: 1px solid #1C1C1F; }
@@ -2202,6 +2288,9 @@ def backend_command(plan: "ApplyPlan") -> list[str]:
     if plan.online:
         if plan.pkg_pairs:
             command += ["--pkg-list", "/run/quartz-installer-packages.txt"]
+        command += ["--desktop-env", plan.desktop_env or "gnome"]
+        if plan.desktop_packages:
+            command += ["--desktop-pkgs", ",".join(plan.desktop_packages)]
     else:
         command.append("--offline")
     if plan.root_part:
@@ -2260,12 +2349,15 @@ class ApplyPlan:
     ssh_agent: bool = True
     shell: str = "/bin/bash"
     input_layout: str = "us"
+    desktop_env: str = "gnome"
+    desktop_packages: tuple[str, ...] = ()
 
 
 def desktop_choices(plan: ApplyPlan) -> dict:
     """Desktop preferences stored for the installed system's first boot."""
     return {
         "color-scheme": plan.scheme,
+        "desktop-env": plan.desktop_env,
         "amoled": plan.amoled,
         "wallpaper": plan.wallpaper,
         "accent-color": plan.accent,
@@ -4217,6 +4309,9 @@ class InstallerWindow(Gtk.ApplicationWindow):
         self.tier_selected = "standard"
         # Offline by default: install only what the medium already provides.
         self.online_install = False
+        self.desktop_env_selected = "gnome"
+        self.desktop_sidepane_open = False
+        self.desktop_choice_cards: dict[str, ChoiceCard] = {}
         self.sub_checks: list[tuple[str, str, list[str], Gtk.CheckButton, Gtk.CheckButton]] = []
         self.group_map: dict[str, tuple[Gtk.CheckButton, list[Gtk.CheckButton]]] = {}
         self.review_values: dict[str, Gtk.Label] = {}
@@ -4442,6 +4537,19 @@ class InstallerWindow(Gtk.ApplicationWindow):
         self.step_pill = Gtk.Label(label=f"Step 1 of {len(STEPS)}", xalign=0, hexpand=True)
         self.step_pill.add_css_class("quartz-stage-pill")
         status_box.append(self.step_pill)
+        self.theme_icon = Gtk.Image.new_from_icon_name("quartz-theme-light-symbolic")
+        self.theme_icon.set_pixel_size(15)
+        self.theme_btn = Gtk.Button()
+        self.theme_btn.set_child(self.theme_icon)
+        self.theme_btn.add_css_class("quartz-help-btn")
+        self.theme_btn.set_tooltip_text("Switch to light mode")
+        self.theme_btn.connect("clicked", lambda _button: self._toggle_installer_theme())
+        status_box.append(self.theme_btn)
+        self.help_btn = Gtk.Button(label="? Tips")
+        self.help_btn.add_css_class("quartz-help-btn")
+        self.help_btn.set_tooltip_text("Show keyboard shortcuts and a quick tour (F1)")
+        self.help_btn.connect("clicked", lambda _button: self._show_help())
+        status_box.append(self.help_btn)
         left_pane.append(status_box)
         shortcut_hint = Gtk.Label(
             label="F1 Help  ·  1–7 Jump  ·  Shift+F10 Terminal",
@@ -4452,10 +4560,8 @@ class InstallerWindow(Gtk.ApplicationWindow):
         left_pane.append(shortcut_hint)
         shell.append(left_pane)
 
-        # === Right Main Area: At-a-glance Rail + Page Stack + Footer ===
+        # === Right Main Area: Page Stack + Footer ===
         main_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True, vexpand=True)
-        self.context_rail = ContextRail(self._jump_to_page, self._show_help, self._toggle_installer_theme)
-        main_area.append(self.context_rail)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content.add_css_class("quartz-content")
         content.set_vexpand(True)
@@ -4494,6 +4600,14 @@ class InstallerWindow(Gtk.ApplicationWindow):
         footer.append(self.next_btn)
         main_area.append(footer)
         shell.append(main_area)
+
+        self.desktop_sidepane_revealer = Gtk.Revealer()
+        self.desktop_sidepane_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self.desktop_sidepane_revealer.set_transition_duration(220)
+        self.desktop_sidepane_revealer.set_reveal_child(False)
+        self.desktop_sidepane_revealer.set_visible(False)
+        self.desktop_sidepane_revealer.set_child(self._build_desktop_sidepane())
+        shell.append(self.desktop_sidepane_revealer)
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key_pressed)
@@ -4916,6 +5030,29 @@ class InstallerWindow(Gtk.ApplicationWindow):
         self.offline_note.append(self.offline_note_body)
         source.append(self.offline_note)
         self._update_offline_note()
+
+        self.desktop_select_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.desktop_select_row.add_css_class("quartz-card")
+        desktop_select_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        desktop_select_title = Gtk.Label(label="Desktop or Window Manager", xalign=0)
+        desktop_select_title.add_css_class("quartz-choice-title")
+        self.desktop_selected_label = Gtk.Label(
+            label="Selected: GNOME (Default)",
+            xalign=0,
+            wrap=True,
+        )
+        self.desktop_selected_label.add_css_class("quartz-muted")
+        desktop_select_text.append(desktop_select_title)
+        desktop_select_text.append(self.desktop_selected_label)
+        self.desktop_select_row.append(desktop_select_text)
+
+        self.desktop_select_btn = Gtk.Button(label="Select a desktop…")
+        self.desktop_select_btn.add_css_class("quartz-btn-secondary")
+        self.desktop_select_btn.set_valign(Gtk.Align.CENTER)
+        self.desktop_select_btn.connect("clicked", self._on_toggle_desktop_sidepane)
+        self.desktop_select_row.append(self.desktop_select_btn)
+        self.desktop_select_row.set_visible(False)
+        source.append(self.desktop_select_row)
 
         if Path(media_root(), "setup", "netinstall").is_file():
             netinstall_note = Gtk.Label(
@@ -5723,13 +5860,16 @@ class InstallerWindow(Gtk.ApplicationWindow):
                 clipboard.set_text(report)
             else:
                 clipboard.set(text=report)
-            self.context_rail.help_btn.set_label("Copied system report")
+            if hasattr(self, "help_btn"):
+                self.help_btn.set_label("Copied system report")
         except Exception:
-            self.context_rail.help_btn.set_label("Copy failed")
+            if hasattr(self, "help_btn"):
+                self.help_btn.set_label("Copy failed")
         GLib.timeout_add(1800, self._restore_help_label)
 
     def _restore_help_label(self) -> bool:
-        self.context_rail.help_btn.set_label("? Tips")
+        if hasattr(self, "help_btn"):
+            self.help_btn.set_label("? Tips")
         return GLib.SOURCE_REMOVE
 
     def _show_help(self) -> None:
@@ -5783,8 +5923,10 @@ class InstallerWindow(Gtk.ApplicationWindow):
 
         tip = Gtk.Label(
             label=(
-                "Tip: the at-a-glance chips at the top of the window are shortcuts too. "
-                "Use them to jump between source, drive, account, appearance, isolation and apps."
+                "Tip: use the step list on the left (or press 1 – 7) to jump between setup pages, "
+                "and toggle dark or light mode from the bottom-left bar. On the Software step, "
+                "selecting Online reveals the Select a desktop sidepane for desktop environments, "
+                "window managers, or a headless TTY install."
             ),
             xalign=0,
             wrap=True,
@@ -6834,11 +6976,11 @@ class InstallerWindow(Gtk.ApplicationWindow):
     def _toggle_installer_theme(self) -> None:
         self.installer_light = not self.installer_light
         apply_theme_css(amoled=not self.installer_light, light=self.installer_light)
-        if hasattr(self, "context_rail") and hasattr(self.context_rail, "theme_icon"):
-            self.context_rail.theme_icon.set_from_icon_name(
+        if hasattr(self, "theme_icon"):
+            self.theme_icon.set_from_icon_name(
                 "quartz-theme-dark-symbolic" if self.installer_light else "quartz-theme-light-symbolic"
             )
-            self.context_rail.theme_btn.set_tooltip_text(
+            self.theme_btn.set_tooltip_text(
                 "Switch to dark mode" if self.installer_light else "Switch to light mode"
             )
 
@@ -6849,11 +6991,11 @@ class InstallerWindow(Gtk.ApplicationWindow):
             amoled = self.scheme_selected == "amoled"
             self.installer_light = light
             apply_theme_css(amoled=amoled or not light, light=light)
-            if hasattr(self, "context_rail") and hasattr(self.context_rail, "theme_icon"):
-                self.context_rail.theme_icon.set_from_icon_name(
+            if hasattr(self, "theme_icon"):
+                self.theme_icon.set_from_icon_name(
                     "quartz-theme-dark-symbolic" if light else "quartz-theme-light-symbolic"
                 )
-                self.context_rail.theme_btn.set_tooltip_text(
+                self.theme_btn.set_tooltip_text(
                     "Switch to dark mode" if light else "Switch to light mode"
                 )
             if amoled:
@@ -6920,9 +7062,109 @@ class InstallerWindow(Gtk.ApplicationWindow):
         self.offline_note_title.set_text("Everything you need is on this medium")
         self.offline_note_body.set_text(detail + " Nothing is downloaded.")
 
+    def _build_desktop_sidepane(self) -> Gtk.Widget:
+        pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        pane.set_size_request(290, -1)
+        pane.add_css_class("quartz-right-pane")
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        header_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        title = Gtk.Label(label="Select a desktop", xalign=0)
+        title.add_css_class("quartz-brand-title")
+        subtitle = Gtk.Label(label="Online install environment", xalign=0)
+        subtitle.add_css_class("quartz-brand-sub")
+        header_text.append(title)
+        header_text.append(subtitle)
+        header.append(header_text)
+
+        close_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        close_btn.add_css_class("quartz-btn-secondary")
+        close_btn.set_tooltip_text("Hide desktop sidepane")
+        close_btn.connect("clicked", lambda _b: self._set_desktop_sidepane_open(False))
+        header.append(close_btn)
+        pane.append(header)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_vexpand(True)
+        list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        categories: list[str] = []
+        grouped: dict[str, list[tuple[str, str, str, str, tuple[str, ...], str]]] = {}
+        for entry in DESKTOP_CHOICES:
+            cat = entry[1]
+            if cat not in grouped:
+                categories.append(cat)
+                grouped[cat] = []
+            grouped[cat].append(entry)
+
+        group_head: ChoiceCard | None = None
+        for cat in categories:
+            section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            cat_label = Gtk.Label(label=cat.upper(), xalign=0)
+            cat_label.add_css_class("quartz-section-label")
+            section.append(cat_label)
+            for desk_id, _cat, label, desc, _pkgs, _dm in grouped[cat]:
+                icon_name = (
+                    "utilities-terminal-symbolic"
+                    if desk_id == "none"
+                    else ("view-grid-symbolic" if _cat == "Window Managers" else "computer-symbolic")
+                )
+                card = ChoiceCard(desk_id, label, desc, icon_name)
+                if group_head is None:
+                    group_head = card
+                else:
+                    card.set_group(group_head)
+                card.set_active(desk_id == self.desktop_env_selected)
+                card.connect("toggled", self._on_desktop_env_toggled)
+                self.desktop_choice_cards[desk_id] = card
+                section.append(card)
+            list_box.append(section)
+
+        scroller.set_child(list_box)
+        pane.append(scroller)
+        return pane
+
+    def _set_desktop_sidepane_open(self, open_pane: bool) -> None:
+        allow = bool(self.online_install and open_pane)
+        self.desktop_sidepane_open = allow
+        revealer = getattr(self, "desktop_sidepane_revealer", None)
+        if revealer is not None:
+            if allow:
+                revealer.set_visible(True)
+                revealer.set_reveal_child(True)
+            else:
+                revealer.set_reveal_child(False)
+                revealer.set_visible(False)
+        if hasattr(self, "desktop_select_btn"):
+            self.desktop_select_btn.set_label(
+                "Hide desktop pane" if allow else "Select a desktop…"
+            )
+
+    def _on_toggle_desktop_sidepane(self, _button: Gtk.Button) -> None:
+        if not self.online_install:
+            return
+        self._set_desktop_sidepane_open(not self.desktop_sidepane_open)
+
+    def _on_desktop_env_toggled(self, button: ChoiceCard) -> None:
+        if not button.get_active():
+            return
+        self.desktop_env_selected = button.value
+        choice = desktop_choice_by_id(self.desktop_env_selected)
+        if hasattr(self, "desktop_selected_label"):
+            self.desktop_selected_label.set_text(f"Selected: {choice[2]}")
+        if self._current_page == "review":
+            self._refresh_review()
+
     def _apply_source_mode(self) -> None:
         online = self.online_install
         self.offline_note.set_visible(not online)
+        if hasattr(self, "desktop_select_row"):
+            self.desktop_select_row.set_visible(online)
+        if not online:
+            self._set_desktop_sidepane_open(False)
+        else:
+            self._set_desktop_sidepane_open(self.desktop_sidepane_open)
         for checkbox in self.sub_checks:
             checkbox[3].set_sensitive(online)
         for group_cb, children in self.group_map.values():
@@ -6938,6 +7180,8 @@ class InstallerWindow(Gtk.ApplicationWindow):
         if not button.get_active():
             return
         self.online_install = button.value == "online"
+        if self.online_install:
+            self.desktop_sidepane_open = True
         self._apply_source_mode()
         if self._current_page == "review":
             self._refresh_review()
@@ -7088,9 +7332,13 @@ class InstallerWindow(Gtk.ApplicationWindow):
             self.review_values["packages"].set_text(
                 f"{included} package(s) included" if included else "Desktop included"
             )
-        self.review_values["source"].set_text(
-            "Online downloads during install" if self.online_install else "Offline - medium only"
-        )
+        if self.online_install:
+            desk_title = desktop_choice_by_id(self.desktop_env_selected)[2]
+            self.review_values["source"].set_text(
+                f"Online downloads during install ({desk_title})"
+            )
+        else:
+            self.review_values["source"].set_text("Offline - medium only")
         self.review_values["shell"].set_text(self.shell_seg.get_selected() or "/bin/bash")
         self.review_values["power"].set_text(self.power_seg.get_selected() or "balanced")
         git_bits = [value for value in (self.git_name_entry.get_text(), self.git_email_entry.get_text()) if value]
@@ -7139,6 +7387,12 @@ class InstallerWindow(Gtk.ApplicationWindow):
             bundles=bundles,
             pkg_pairs=pkg_pairs,
             online=self.online_install,
+            desktop_env=self.desktop_env_selected if self.online_install else "gnome",
+            desktop_packages=(
+                desktop_choice_by_id(self.desktop_env_selected)[4]
+                if self.online_install
+                else ()
+            ),
             scheme=(
                 "prefer-dark"
                 if self.scheme_selected in ("dark", "amoled")

@@ -374,3 +374,128 @@ pub struct ReleaseEvidenceBundle {
     pub sbom_digest: ContentDigest,
     pub rollback_generation: Option<GenerationId>,
 }
+
+/// SBOM component entry (§36.2, §41.2, §54).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SbomComponent {
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SbomManifest {
+    pub format: String,
+    pub generated_at: DateTime<Utc>,
+    pub components: Vec<SbomComponent>,
+}
+
+impl SbomManifest {
+    pub fn from_cargo_lock(lock_text: &str) -> Self {
+        let mut components = Vec::new();
+        let mut cur_name: Option<String> = None;
+        let mut cur_ver: Option<String> = None;
+        let mut cur_sum: Option<String> = None;
+        for line in lock_text.lines() {
+            let t = line.trim();
+            if t == "[[package]]" {
+                if let (Some(n), Some(v)) = (cur_name.take(), cur_ver.take()) {
+                    components.push(SbomComponent {
+                        name: n,
+                        version: v,
+                        license: "declared-in-crate".into(),
+                        sha256: cur_sum.take().unwrap_or_else(|| "workspace-local".into()),
+                    });
+                }
+                cur_sum = None;
+            } else if let Some(val) = t.strip_prefix("name = ") {
+                cur_name = Some(val.trim_matches('"').to_string());
+            } else if let Some(val) = t.strip_prefix("version = ") {
+                cur_ver = Some(val.trim_matches('"').to_string());
+            } else if let Some(val) = t.strip_prefix("checksum = ") {
+                cur_sum = Some(val.trim_matches('"').to_string());
+            }
+        }
+        if let (Some(n), Some(v)) = (cur_name, cur_ver) {
+            components.push(SbomComponent {
+                name: n,
+                version: v,
+                license: "declared-in-crate".into(),
+                sha256: cur_sum.unwrap_or_else(|| "workspace-local".into()),
+            });
+        }
+        Self {
+            format: "quartz-sbom-spdx-lite-v1".into(),
+            generated_at: Utc::now(),
+            components,
+        }
+    }
+
+    pub fn digest(&self) -> QuartzResult<ContentDigest> {
+        ContentDigest::of_canonical(&self.components)
+    }
+}
+
+/// Cryptographic 2-of-3 (or N-of-M) TUF Root threshold verifier (§40).
+pub fn verify_threshold_tuf_root(
+    root: &TufRoot,
+    verifying_keys: &[VerifyingKey],
+    signatures: &[(usize, Signature)],
+) -> QuartzResult<()> {
+    if Utc::now() >= root.expires_at {
+        return Err(QuartzError::new(ErrorClass::CapabilityExpired, "TUF root metadata expired"));
+    }
+    let payload = serde_json::to_vec(root).map_err(|e| {
+        QuartzError::new(ErrorClass::InvalidInput, format!("TUF root encode failed: {e}"))
+    })?;
+    let mut valid_signers = std::collections::BTreeSet::new();
+    for (idx, sig) in signatures {
+        if let Some(vk) = verifying_keys.get(*idx)
+            && vk.verify(&payload, sig).is_ok()
+        {
+            valid_signers.insert(*idx);
+        }
+    }
+    if valid_signers.len() < root.threshold {
+        return Err(QuartzError::new(
+            ErrorClass::ArtifactIntegrityFailed,
+            format!(
+                "TUF threshold not met: {} valid signatures < required {}",
+                valid_signers.len(),
+                root.threshold
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn sbom_and_tuf_threshold_work_end_to_end() {
+        let lock = "[[package]]\nname = \"quartz-types\"\nversion = \"0.1.0\"\nchecksum = \"deadbeef\"\n";
+        let sbom = SbomManifest::from_cargo_lock(lock);
+        assert_eq!(sbom.components.len(), 1);
+        assert!(sbom.digest().is_ok());
+
+        let k1 = SigningKey::from_bytes(&[1u8; 32]);
+        let k2 = SigningKey::from_bytes(&[2u8; 32]);
+        let k3 = SigningKey::from_bytes(&[3u8; 32]);
+        let vks = vec![k1.verifying_key(), k2.verifying_key(), k3.verifying_key()];
+        let root = TufRoot {
+            version: 1,
+            threshold: 2,
+            key_holders: vec!["h1".into(), "h2".into(), "h3".into()],
+            signatures_present: 2,
+            expires_at: Utc::now() + chrono::Duration::days(30),
+        };
+        let payload = serde_json::to_vec(&root).unwrap();
+        let sigs = vec![(0, k1.sign(&payload)), (2, k3.sign(&payload))];
+        assert!(verify_threshold_tuf_root(&root, &vks, &sigs).is_ok());
+        assert!(verify_threshold_tuf_root(&root, &vks, &sigs[..1]).is_err());
+    }
+}

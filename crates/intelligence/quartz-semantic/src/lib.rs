@@ -54,6 +54,39 @@ impl SemanticIndex {
         }
         out
     }
+
+    /// Incrementally re-index a single modified source file (INV-15).
+    pub fn update_file(&mut self, path: &str, content: &str) {
+        self.symbols.retain(|_, entries| {
+            entries.retain(|e| e.file_path != path);
+            !entries.is_empty()
+        });
+        for (idx, line) in content.lines().enumerate() {
+            if let Some(name) = extract_symbol_name(line.trim()) {
+                self.symbols.entry(name.clone()).or_default().push(SymbolEntry {
+                    symbol: name,
+                    file_path: path.to_string(),
+                    line: idx + 1,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_index_rebuilds_and_updates_incrementally() {
+        let mut files = BTreeMap::new();
+        files.insert("src/main.rs".into(), "pub fn alpha() {}\nfn beta() {}\n".into());
+        let mut idx = SemanticIndex::rebuild_from_sources(&files);
+        assert_eq!(idx.query("alpha").len(), 1);
+        idx.update_file("src/main.rs", "pub fn gamma() {}\n");
+        assert_eq!(idx.query("alpha").len(), 0);
+        assert_eq!(idx.query("gamma").len(), 1);
+    }
 }
 
 fn extract_symbol_name(trimmed: &str) -> Option<String> {

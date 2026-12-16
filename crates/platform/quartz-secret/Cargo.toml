@@ -1,0 +1,14 @@
+[package]
+name = "quartz-secret"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quartz-types = { path = "../../foundational/quartz-types" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }

@@ -80,3 +80,29 @@ pub fn mutate_candidates(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evolution_rejects_security_policy_mutation() {
+        let base = Architecture {
+            id: quartz_types::ArchitectureId::new(),
+            version: "0.1.0".into(),
+            model_provider: "anthropic".into(),
+            model_name: "claude".into(),
+            planner: PlannerStrategy::Adaptive,
+            memory: MemoryStrategy::Hybrid,
+            context_policy: quartz_architecture::ContextPolicy::default(),
+            execution_policy: quartz_architecture::ExecutionPolicy::default(),
+            required_capabilities: std::collections::BTreeSet::new(),
+            resource_request: Default::default(),
+            requested_tier: quartz_types::SecurityTier::Standard,
+            role_profile: "implementer".into(),
+        };
+        let mut bad = base.clone();
+        bad.requested_tier = quartz_types::SecurityTier::Degraded;
+        assert!(promote_candidate(&base, &bad, true, true).is_err());
+    }
+}

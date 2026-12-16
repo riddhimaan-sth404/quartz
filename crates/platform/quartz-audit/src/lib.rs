@@ -1,5 +1,7 @@
 //! Tamper-evident platform event envelope and SHA-256 hash chain (§15, Appendix B, INV-12).
 
+pub mod anchor;
+
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use quartz_core::ContentDigest;

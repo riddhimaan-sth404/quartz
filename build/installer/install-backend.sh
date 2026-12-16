@@ -28,9 +28,11 @@ format_root=1
 format_esp=0
 format_home=0
 encrypt_disk=0
+desktop_env=gnome
+desktop_pkgs=
 
 usage() {
-    printf '%s\n' "Usage: $0 --disk DEV --media DIR --username NAME --hostname NAME [--fs btrfs|ext4|xfs] [--timeshift|--no-timeshift] [--timezone ZONE] [--locale LOCALE] [--shell PATH] [--tier TIER] [--desktop-json FILE] [--root-part DEV] [--esp-part DEV] [--home-part DEV] [--format-root 0|1] [--format-esp 0|1] [--format-home 0|1] [--encrypt]" >&2
+    printf '%s\n' "Usage: $0 --disk DEV --media DIR --username NAME --hostname NAME [--fs btrfs|ext4|xfs] [--timeshift|--no-timeshift] [--timezone ZONE] [--locale LOCALE] [--shell PATH] [--tier TIER] [--desktop-json FILE] [--desktop-env ID] [--desktop-pkgs CSV] [--root-part DEV] [--esp-part DEV] [--home-part DEV] [--format-root 0|1] [--format-esp 0|1] [--format-home 0|1] [--encrypt]" >&2
     exit 2
 }
 
@@ -48,6 +50,8 @@ while [ $# -gt 0 ]; do
         --shell) target_shell=$2; shift 2 ;;
         --tier) domain_tier=$2; shift 2 ;;
         --desktop-json) desktop_json=$2; shift 2 ;;
+        --desktop-env) desktop_env=$2; shift 2 ;;
+        --desktop-pkgs) desktop_pkgs=$2; shift 2 ;;
         --pkg-list) pkg_list=$2; shift 2 ;;
         --offline) offline=1; shift ;;
         --root-part) root_part=$2; shift 2 ;;
@@ -488,13 +492,41 @@ if [ "$offline" -eq 0 ] && { [ -f "$media/setup/netinstall" ] || { [ -n "$pkg_li
     fi
 fi
 
-if [ "$offline" -eq 0 ] && { [ -f "$media/setup/netinstall" ] || { [ -n "$pkg_list" ] && [ -s "$pkg_list" ]; }; } && [ -f "$media/setup/alpm-bootstrap.tar.zst" ]; then
+if [ "$offline" -eq 0 ] && { [ -f "$media/setup/netinstall" ] || [ -n "$desktop_pkgs" ] || { [ -n "$pkg_list" ] && [ -s "$pkg_list" ]; }; } && [ -f "$media/setup/alpm-bootstrap.tar.zst" ]; then
     /sbin/tar --zstd --no-xattrs --no-acls -xpf "$media/setup/alpm-bootstrap.tar.zst" -C "$target"
     [ ! -f "$target/usr/bin/curl" ] || chmod 0755 "$target/usr/bin/curl"
     "$chroot_bin" "$target" /sbin/ldconfig || :
 fi
 
-if [ "$offline" -eq 0 ] && [ -f "$media/setup/netinstall" ] && [ -f "$media/setup/alpm-bootstrap.tar.zst" ]; then
+if [ "$offline" -eq 0 ] && [ "$desktop_env" = "none" ]; then
+    stage "PACKAGES"
+    printf 'QUARTZ_STAGE INSTALL 1/1 headless-no-desktop\n'
+    ln -sfn /usr/lib/systemd/system/multi-user.target "$target/etc/systemd/system/default.target"
+elif [ "$offline" -eq 0 ] && [ -n "$desktop_pkgs" ] && [ -f "$media/setup/alpm-bootstrap.tar.zst" ]; then
+    stage "PACKAGES"
+    printf 'QUARTZ_STAGE SYNC\n'
+    QUARTZ_PROGRESS=1 "$chroot_bin" "$target" /usr/bin/axon sync ||
+        printf 'QUARTZ_WARN repository sync failed\n'
+    d_total=$(printf '%s' "$desktop_pkgs" | tr ',' '\n' | grep -c . || :)
+    d_idx=0
+    for d_pkg in $(printf '%s' "$desktop_pkgs" | tr ',' ' '); do
+        [ -n "$d_pkg" ] || continue
+        d_idx=$((d_idx + 1))
+        printf 'QUARTZ_STAGE INSTALL %s/%s %s\n' "$d_idx" "$d_total" "$d_pkg"
+        QUARTZ_PROGRESS=1 "$chroot_bin" "$target" /usr/bin/axon install "$d_pkg" --profile desktop ||
+            printf 'QUARTZ_WARN desktop %s failed\n' "$d_pkg"
+    done
+    case "$desktop_env" in
+        kde|hyprland|sway) dm_svc=sddm.service ;;
+        xfce|cinnamon|i3) dm_svc=lightdm.service ;;
+        *) dm_svc=gdm.service ;;
+    esac
+    if [ -e "$target/var/lib/quartz/store/profiles/desktop/overlay/usr/lib/systemd/system/$dm_svc" ] ||
+        [ -e "$target/usr/lib/systemd/system/$dm_svc" ]; then
+        ln -sfn "/usr/lib/systemd/system/$dm_svc" "$target/etc/systemd/system/display-manager.service"
+    fi
+    ln -sfn /usr/lib/systemd/system/graphical.target "$target/etc/systemd/system/default.target"
+elif [ "$offline" -eq 0 ] && [ -f "$media/setup/netinstall" ] && [ -f "$media/setup/alpm-bootstrap.tar.zst" ]; then
     stage "PACKAGES"
     printf 'QUARTZ_STAGE SYNC\n'
     QUARTZ_PROGRESS=1 "$chroot_bin" "$target" /usr/bin/axon sync ||

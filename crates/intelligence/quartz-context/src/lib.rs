@@ -74,3 +74,62 @@ impl ContextBuilder {
         self.build(candidates)
     }
 }
+
+/// Quarantined reader: ingests untrusted EXTERNAL text with zero tools/private data
+/// and returns only schema-validated typed values (§22, INV-25).
+pub struct QuarantinedReader;
+
+impl QuarantinedReader {
+    pub fn extract_typed_json<T: serde::de::DeserializeOwned>(
+        untrusted_item: &ContextItem,
+    ) -> QuartzResult<T> {
+        if untrusted_item.content.len() > 64 * 1024 {
+            return Err(QuartzError::new(
+                ErrorClass::InvalidInput,
+                "quarantined reader payload exceeds 64 KiB limit",
+            ));
+        }
+        serde_json::from_str::<T>(&untrusted_item.content).map_err(|e| {
+            QuartzError::new(
+                ErrorClass::InvalidInput,
+                format!("quarantined reader schema validation failed: {e}"),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct ExtractedSummary {
+        status: String,
+        count: u32,
+    }
+
+    #[test]
+    fn quarantined_reader_validates_schema_and_builder_propagates_taint() {
+        let item = ContextItem {
+            source_id: "web-1".into(),
+            content: r#"{"status":"ok","count":3}"#.into(),
+            trust: TrustClass::External,
+            estimated_tokens: 10,
+        };
+        let parsed: ExtractedSummary = QuarantinedReader::extract_typed_json(&item).unwrap();
+        assert_eq!(parsed.count, 3);
+
+        let pkg = ContextBuilder::new(100)
+            .build(vec![
+                ContextItem {
+                    source_id: "sys".into(),
+                    content: "policy".into(),
+                    trust: TrustClass::Platform,
+                    estimated_tokens: 5,
+                },
+                item,
+            ])
+            .unwrap();
+        assert_eq!(pkg.effective_trust, TrustClass::External);
+    }
+}

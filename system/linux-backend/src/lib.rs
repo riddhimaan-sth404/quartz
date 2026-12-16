@@ -5,6 +5,8 @@
 //! simulating enforcement. Implements supervised Domain lifecycle, real Linux
 //! in-Domain canary attestation, resource limits, process tracking, and `/proc` metrics.
 
+pub mod vm;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Child;

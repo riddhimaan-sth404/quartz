@@ -75,3 +75,18 @@ impl HoldoutEvaluator {
         Ok(observed_accuracy >= self.min_accuracy_threshold)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holdout_evaluator_blocks_direct_reads_and_rate_limits_probes() {
+        let mut eval = HoldoutEvaluator::new(0.85, 2);
+        assert!(eval.request_holdout_read(true).is_err());
+        let cand = AgentId::new();
+        assert!(!eval.evaluate_candidate(cand, 0.7).unwrap());
+        assert!(eval.evaluate_candidate(cand, 0.9).unwrap());
+        assert!(eval.evaluate_candidate(cand, 0.95).is_err());
+    }
+}

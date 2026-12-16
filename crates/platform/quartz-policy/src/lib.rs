@@ -1,6 +1,8 @@
 //! T1 Policy Service: signed attenuable capability tokens, revocation epochs,
 //! Rule-of-Two enforcement, and signed policy bundles for T2 (§7.2, §8.3, §10, §22).
 
+pub mod safety;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};

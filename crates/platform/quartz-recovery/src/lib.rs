@@ -1,6 +1,8 @@
 //! Phase 5: Snapshots, selective restore, external-effect reporting,
 //! and advisory persistence classification (§5.10, §14.4–§14.7, INV-16, INV-17).
 
+pub mod classifier;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 

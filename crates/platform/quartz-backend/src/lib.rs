@@ -2,6 +2,7 @@
 //! and FakeDomainBackend for contract and failure-injection tests (§9, §35.2, INV-11, INV-22).
 
 pub mod egress;
+pub mod egress_proxy;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

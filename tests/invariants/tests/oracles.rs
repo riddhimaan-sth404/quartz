@@ -916,7 +916,7 @@ fn linux_domain_enforcement_and_recovery_acceptance() {
         std::process::id(),
         domain_id
     ));
-    let mut wks = Workspace::new(principal.id, base.join("workspace"), 4096).unwrap();
+    let wks = Workspace::new(principal.id, base.join("workspace"), 4096).unwrap();
     wks.write_file(
         principal.id,
         exec_id,

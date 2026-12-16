@@ -176,4 +176,44 @@ mod tests {
             "a consumed approval must never be replayed"
         );
     }
+
+    #[test]
+    fn localization_catalog_separates_ui_strings_from_error_codes() {
+        let mut cat = LocalizationCatalog::english_default();
+        cat.insert("fr", "security.degraded", "Sécurité dégradée");
+        assert_eq!(cat.translate("fr", "security.degraded"), "Sécurité dégradée");
+        assert_eq!(cat.translate("es", "security.degraded"), "Security degraded");
+    }
+}
+
+/// Externalized i18n catalog keeping machine-readable error classes independent (§30.2).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalizationCatalog {
+    entries: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+}
+
+impl LocalizationCatalog {
+    pub fn english_default() -> Self {
+        let mut cat = Self::default();
+        cat.insert("en", "security.degraded", "Security degraded");
+        cat.insert("en", "security.denied", "Action denied");
+        cat.insert("en", "domain.ready", "Domain ready");
+        cat
+    }
+
+    pub fn insert(&mut self, locale: &str, key: &str, text: &str) {
+        self.entries
+            .entry(locale.to_string())
+            .or_default()
+            .insert(key.to_string(), text.to_string());
+    }
+
+    pub fn translate<'a>(&'a self, locale: &str, key: &'a str) -> &'a str {
+        self.entries
+            .get(locale)
+            .and_then(|m| m.get(key))
+            .or_else(|| self.entries.get("en").and_then(|m| m.get(key)))
+            .map(|s| s.as_str())
+            .unwrap_or(key)
+    }
 }
