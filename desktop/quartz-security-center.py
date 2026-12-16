@@ -74,9 +74,20 @@ button {
     border-radius: 8px;
     box-shadow: none;
     outline: none;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                background-color 140ms ease,
+                border-color 140ms ease,
+                box-shadow 140ms ease;
 }
 button:hover {
     background-color: @button_hover_color;
+    border-color: #3a3e4b;
+    transform: scale(1.035);
+}
+button:active {
+    transform: scale(0.955);
+    transition: transform 70ms cubic-bezier(0.22, 1, 0.36, 1),
+                background-color 70ms ease;
 }
 headerbar {
     background-image: none;
@@ -99,6 +110,10 @@ headerbar button:hover {
     background-color: @view_hover_color;
     color: @window_fg_color;
     border-color: transparent;
+    transform: scale(1.05);
+}
+headerbar button:active {
+    transform: scale(0.93);
 }
 .header-breadcrumb {
     font-size: 13px;
@@ -143,10 +158,17 @@ headerbar button:hover {
     border: 1px solid transparent;
     padding: 1px 2px;
     margin: 1px 0;
-    transition: all 120ms ease;
+    transition: background-color 140ms ease,
+                border-color 140ms ease,
+                transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .nav-list row:hover {
     background-color: @view_hover_color;
+    transform: translateX(2px);
+}
+.nav-list row:active {
+    transform: scale(0.98);
+    transition-duration: 70ms;
 }
 .nav-list row:selected {
     background-color: #23262e;
@@ -236,6 +258,10 @@ settings-page,
     border-radius: 12px;
     padding: 16px;
     box-shadow: none;
+    transition: border-color 160ms ease, background-color 160ms ease;
+}
+.card:hover {
+    border-color: #363a46;
 }
 .hero {
     background-color: @card_bg_color;
@@ -2042,6 +2068,8 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
         right.set_vexpand(True)
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(180)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(140)
         self.stack.set_vexpand(True)
         for name, page_class in self.PAGES:
@@ -2052,6 +2080,7 @@ class SecurityCenterWindow(Gtk.ApplicationWindow):
 
         self.status_revealer = Gtk.Revealer()
         self.status_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+        self.status_revealer.set_transition_duration(200)
         self.status_label = make_label("", "small")
         self.status_label.set_hexpand(True)
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
