@@ -11,7 +11,17 @@ stamp=$(date +%Y%m%d-%H%M%S)
 outdir=${1:-$repo/benchmarks/results/$stamp}
 mkdir -p "$outdir"
 
-probe=/tmp/quartz-bench-probe.sh
+# All scratch paths live in one private directory; nothing is hardcoded to a
+# user or host location. The exchange directory must be readable by a Domain,
+# so it defaults to the system temp directory (Landlock allows /tmp).
+workdir=${QUARTZ_BENCH_WORK_DIR:-$(mktemp -d "${QUARTZ_BENCH_TMPDIR:-${TMPDIR:-/tmp}}/quartz-bench.XXXXXX")}
+mkdir -p "$workdir"
+if [ "${QUARTZ_BENCH_KEEP_WORK:-0}" != "1" ]; then
+    trap 'rm -rf -- "$workdir"' EXIT
+fi
+probe=$workdir/probe.sh
+configmap=$workdir/bench-pod-configmap.yaml
+quartz_out=$workdir/quartz.out
 sed "s|@HOSTDIR@|$HOME|g" "$repo/benchmarks/probe.sh" >"$probe"
 chmod 0755 "$probe"
 
@@ -53,10 +63,10 @@ if command -v podman >/dev/null 2>&1; then
         echo "data:"
         echo "  probe.sh: |"
         sed 's/^/    /' "$probe"
-    } >/tmp/quartz-bench-configmap.yaml
+    } >"$configmap"
     podman pod rm -f quartz-bench >/dev/null 2>&1
     start=$(date +%s%N)
-    if podman play kube --configmap /tmp/quartz-bench-configmap.yaml \
+    if podman play kube --configmap "$configmap" \
         "$repo/benchmarks/k8s/bench-pod.yaml" >/dev/null 2>&1; then
         for _ in $(seq 1 90); do
             status=$(podman inspect -f '{{.State.Status}}' quartz-bench-probe 2>/dev/null || true)
@@ -80,12 +90,12 @@ echo "== Where: the Quartz sandbox =="
 if [ "${QUARTZ_BENCH_NO_QUARTZ:-0}" = "1" ]; then
     echo "The Quartz sandbox check is skipped in this run."
 else
-    rm -f /tmp/quartz-bench-quartz.out
-    QUARTZ_BENCH_PROBE="$probe" QUARTZ_BENCH_OUT=/tmp/quartz-bench-quartz.out \
+    rm -f "$quartz_out"
+    QUARTZ_BENCH_PROBE="$probe" QUARTZ_BENCH_OUT="$quartz_out" \
         cargo test -q -p quartz-invariant-tests --test benchmark_isolation -- --nocapture \
         >"$outdir/quartz.log" 2>&1
-    if [ -f /tmp/quartz-bench-quartz.out ]; then
-        cp /tmp/quartz-bench-quartz.out "$outdir/quartz.txt"
+    if [ -f "$quartz_out" ]; then
+        cp "$quartz_out" "$outdir/quartz.txt"
         echo "Check completed = yes" >>"$outdir/quartz.txt"
     else
         echo "Check completed = no (see quartz.log)" >"$outdir/quartz.txt"

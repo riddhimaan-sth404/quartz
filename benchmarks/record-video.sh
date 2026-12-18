@@ -19,9 +19,15 @@ no_quartz=${QUARTZ_BENCH_NO_QUARTZ:-0}
 keep_all=${QUARTZ_BENCH_KEEP_ALL:-0}
 mkdir -p "$base"
 
+# Recordings live in a private scratch directory, never in a hardcoded path.
+workdir=$(mktemp -d "${QUARTZ_BENCH_TMPDIR:-${TMPDIR:-/tmp}}/quartz-bench-session.XXXXXX")
+if [ "${QUARTZ_BENCH_KEEP_WORK:-0}" != "1" ]; then
+    trap 'rm -rf -- "$workdir"' EXIT
+fi
+
 if [ "$keep_all" = "1" ]; then
     for i in $(seq 1 "$repeats"); do
-        typescript=/tmp/quartz-bench-session-$stamp-$i.typescript
+        typescript=$workdir/session-$i.typescript
         echo "== recording run $i of $repeats =="
         inner="QUARTZ_BENCH_NO_QUARTZ=$no_quartz \"$repo/benchmarks/run-benchmark.sh\" \"$base/run-$i\""
         script -q -e -c "$inner" "$typescript" >/dev/null ||
@@ -31,7 +37,7 @@ if [ "$keep_all" = "1" ]; then
     done
     echo "kept: $repeats separate runs in $base"
 else
-    typescript=/tmp/quartz-bench-session-$stamp.typescript
+    typescript=$workdir/session.typescript
     inner="for i in \$(seq 1 $repeats); do echo; echo \"########## run \$i of $repeats ##########\"; QUARTZ_BENCH_NO_QUARTZ=$no_quartz \"$repo/benchmarks/run-benchmark.sh\" \"$base/run-\$i\"; done"
     script -q -e -c "$inner" "$typescript" >/dev/null ||
         echo "warning: recorded session exited non-zero" >&2

@@ -1,10 +1,10 @@
 //! Runs the shared isolation probe inside a real Quartz Linux Domain.
 //!
-//! Used by `benchmarks/run-benchmark.sh`: the harness copies `probe.sh` to
-//! `/tmp/quartz-bench-probe.sh` beforehand and reads
-//! `/tmp/quartz-bench-quartz.out` afterwards. The probe path is passed through
-//! the environment of this test only; the Domain itself gets a cleared
-//! environment, so both paths are embedded in the command string.
+//! Used by `benchmarks/run-benchmark.sh`: the harness copies `probe.sh` to a
+//! private scratch directory beforehand and reads the Domain's output file
+//! afterwards. Paths come from `QUARTZ_BENCH_PROBE` / `QUARTZ_BENCH_OUT` (with
+//! temp-dir defaults); the Domain gets a cleared environment, so both paths are
+//! embedded in the command string.
 
 use std::time::{Duration, Instant};
 
@@ -17,10 +17,14 @@ use quartz_types::{
 
 #[test]
 fn quartz_domain_isolation_probe() {
-    let probe =
-        std::env::var("QUARTZ_BENCH_PROBE").unwrap_or_else(|_| "/tmp/quartz-bench-probe.sh".into());
+    let scratch = std::env::temp_dir();
+    let probe = std::env::var("QUARTZ_BENCH_PROBE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| scratch.join("quartz-bench-probe.sh"));
     let out = std::env::var("QUARTZ_BENCH_OUT")
-        .unwrap_or_else(|_| "/tmp/quartz-bench-quartz.out".into());
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| scratch.join("quartz-bench-quartz.out"));
+    let (probe, out) = (probe.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
     if !std::path::Path::new(&probe).exists() {
         // The harness copies the probe into place before invoking this test.
         // Plain `cargo test --workspace` must not fail just because it is absent.

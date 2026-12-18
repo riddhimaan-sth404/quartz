@@ -89,6 +89,13 @@ Environment variables:
 | `QUARTZ_BENCH_REPEATS` | Number of runs (default 1) |
 | `QUARTZ_BENCH_NO_QUARTZ` | `1` skips the Quartz sandbox leg |
 | `QUARTZ_BENCH_KEEP_ALL` | `1` keeps and renders every run separately; otherwise only the last is kept |
+| `QUARTZ_BENCH_TMPDIR` | Base directory for scratch files (default `$TMPDIR` or `/tmp`) |
+| `QUARTZ_BENCH_WORK_DIR` | Exact scratch directory to use instead of a fresh one |
+| `QUARTZ_BENCH_KEEP_WORK` | `1` keeps the scratch directory (probe, recordings) for debugging |
+
+The VirtualBox helper derives its machine folder from `VBoxManage` and accepts
+`QUARTZ_VM_ROOT`, `QUARTZ_VM_DIR`, `QUARTZ_VM_SERIAL_LOG` and
+`QUARTZ_VM_SCREENSHOT`; the ISO is always passed in (`$1` or `QUARTZ_ISO`).
 
 `record-video.sh` captures the real terminal session with `script(1)` and
 renders it with ffmpeg - the videos are the actual recorded output, not
