@@ -56,14 +56,10 @@ impl PlatformStore {
     /// Inspect an existing database without creating it or migrating its schema.
     pub fn open_read_only(path: impl AsRef<Path>) -> QuartzResult<Self> {
         let p = path.as_ref();
-        match Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            Ok(conn) => {
-                // Probe readability in case WAL -shm cannot be opened by an unprivileged reader.
-                if conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).is_ok() {
-                    return Ok(Self { conn });
-                }
-            }
-            Err(_) => {}
+        if let Ok(conn) = Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            && conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).is_ok()
+        {
+            return Ok(Self { conn });
         }
         let uri = format!("file:{}?immutable=1", p.display());
         let conn = Connection::open_with_flags(

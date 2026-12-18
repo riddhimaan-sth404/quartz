@@ -11,6 +11,7 @@ quartz-core.workspace = true
 quartz-identity.workspace = true
 quartz-audit.workspace = true
 quartz-policy.workspace = true
+quartz-secret.workspace = true
 quartz-backend.workspace = true
 quartz-domain.workspace = true
 quartz-resource.workspace = true

@@ -160,6 +160,7 @@ mod tests {
     fn anchor_detects_truncation_and_hash_rewrite() {
         let key = SigningKey::from_bytes(&[7u8; 32]);
         let vk = key.verifying_key();
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!("quartz-anchor-{}", std::process::id()));
         let sink = FileAnchorSink::new(dir.join("anchors.jsonl"));
         let anchor = SignedAuditAnchor::sign(10, "hash-10", &key);

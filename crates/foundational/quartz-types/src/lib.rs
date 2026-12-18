@@ -31,9 +31,10 @@ macro_rules! define_typed_id {
                 self.0
             }
 
-            /// Parse from a hyphenated UUID string.
+            /// Parse from a hyphenated UUID string (with or without `<prefix>_`).
             pub fn parse(s: &str) -> Result<Self, uuid::Error> {
-                Uuid::parse_str(s).map(Self)
+                let raw = s.strip_prefix(concat!($prefix, "_")).unwrap_or(s);
+                Uuid::parse_str(raw).map(Self)
             }
         }
 

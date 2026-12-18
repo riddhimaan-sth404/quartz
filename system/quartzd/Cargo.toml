@@ -25,3 +25,4 @@ quartz-privileged-helpers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+libc.workspace = true

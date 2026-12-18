@@ -145,12 +145,9 @@ impl DomainManager {
         }
 
         // Verify capability honesty (INV-22) after canary attestation
-        if let Err(e) = observed
+        observed
             .effective_controls
-            .satisfies_tier(spec.requested_tier, spec.allow_degraded)
-        {
-            return Err(e);
-        }
+            .satisfies_tier(spec.requested_tier, spec.allow_degraded)?;
 
         record.actual_state = DomainState::Ready;
         record.generation = record.generation.next();

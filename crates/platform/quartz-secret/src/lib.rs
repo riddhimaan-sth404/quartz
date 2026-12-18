@@ -142,7 +142,7 @@ impl SecretService {
             return Err(QuartzError::new(ErrorClass::Unauthorized, "caller not authorized for secret"));
         }
 
-        if !policy.allowed_purposes.is_empty() && !policy.allowed_purposes.iter().any(|p| p == &req.purpose) {
+        if !policy.allowed_purposes.iter().any(|p| p == &req.purpose) {
             self.record_audit(req, false, "purpose_denied");
             return Err(QuartzError::new(
                 ErrorClass::Unauthorized,
@@ -150,9 +150,7 @@ impl SecretService {
             ));
         }
 
-        if !policy.allowed_destinations.is_empty()
-            && !policy.allowed_destinations.iter().any(|d| d == &req.destination)
-        {
+        if !policy.allowed_destinations.iter().any(|d| d == &req.destination) {
             self.record_audit(req, false, "destination_denied");
             return Err(QuartzError::new(
                 ErrorClass::Unauthorized,
@@ -315,12 +313,21 @@ pub fn probe_boot_integrity(
         .map(|b| b.last().copied() == Some(1))
         .unwrap_or(false);
 
-    if !tpm_present && expected_digests.is_empty() {
+    // Without an expected measurement set there is nothing to verify against:
+    // never report a boot chain as Verified just because a TPM exists.
+    if expected_digests.is_empty() {
         return BootIntegrityReport {
-            tpm_present: false,
+            tpm_present,
             secure_boot_enabled,
-            key_protection: KeyProtection::Software,
-            status: BootIntegrityStatus::Unavailable("no TPM device (/dev/tpmrm0); boot-chain protection unavailable".into()),
+            key_protection: if tpm_present {
+                KeyProtection::HardwareTpm2
+            } else {
+                KeyProtection::Software
+            },
+            status: BootIntegrityStatus::Unavailable(
+                "no expected measured-boot digests configured; boot integrity cannot be verified"
+                    .into(),
+            ),
             measured_digests: observed_digests.clone(),
         };
     }

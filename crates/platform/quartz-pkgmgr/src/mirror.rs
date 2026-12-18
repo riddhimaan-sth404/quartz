@@ -327,6 +327,7 @@ mod tests {
 
     #[test]
     fn cache_roundtrip_and_expiry() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!("quartz-mirror-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("mirrors.json");

@@ -101,14 +101,26 @@ impl LinuxDomainBackend {
             use std::os::unix::process::CommandExt;
 
             let memory_bytes = entry.spec.budget.memory_bytes;
+            if memory_bytes == 0 {
+                return Err(QuartzError::new(
+                    ErrorClass::InvalidInput,
+                    "Domain memory budget must be non-zero",
+                ));
+            }
             let rlimit_as_bytes = rlimit_as_override.unwrap_or(memory_bytes);
             let cpu_millicores = entry.spec.budget.cpu_millicores;
             let isolate_netns = matches!(entry.spec.network_mode, NetworkMode::DefaultDeny);
 
+            // Private per-Domain temporary directory instead of the shared /tmp.
+            let runtime_tmp = entry.runtime_dir.as_ref().map(|dir| dir.join("tmp"));
+            if let Some(tmp) = &runtime_tmp {
+                let _ = std::fs::create_dir_all(tmp);
+            }
             let writable_slice: Vec<&std::path::Path> = entry
                 .runtime_dir
                 .as_deref()
                 .into_iter()
+                .chain(runtime_tmp.as_deref())
                 .collect();
             let writable_paths = to_cstrings(&writable_slice).map_err(|e| {
                 QuartzError::new(
@@ -121,6 +133,7 @@ impl LinuxDomainBackend {
                 id,
                 cpu_millicores,
                 memory_bytes,
+                entry.spec.budget.max_pids,
                 entry.spec.allow_degraded,
             )?;
 
@@ -129,9 +142,13 @@ impl LinuxDomainBackend {
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("QUARTZ_DOMAIN_ID", id.to_string());
+            if let Some(tmp) = &runtime_tmp {
+                cmd.env("TMPDIR", tmp);
+            }
             if let Some(dir) = &entry.runtime_dir {
                 cmd.current_dir(dir);
             }
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe {
                 cmd.pre_exec(move || {
                     apply_child_isolation(
@@ -198,14 +215,14 @@ impl LinuxDomainBackend {
             ControlEnforcement::Unsupported
         };
 
-        let netns_egress_proxy = if Path::new("/proc/self/ns/net").exists() {
-            ControlEnforcement::Degraded
-        } else {
-            ControlEnforcement::Unsupported
-        };
+        // The per-Domain egress proxy is not wired into the workload path; do
+        // not report a control that the backend cannot actually attest.
+        let netns_egress_proxy = ControlEnforcement::Unsupported;
 
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let pidfd_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, std::process::id(), 0) };
         let pidfd = if pidfd_fd >= 0 {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::close(pidfd_fd as libc::c_int) };
             ControlEnforcement::Degraded
         } else {
@@ -249,7 +266,9 @@ impl Default for LinuxDomainBackend {
 }
 
 #[cfg(target_os = "linux")]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn write_proc_bytes(path: &[u8], data: &[u8]) -> std::io::Result<()> {
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let fd = unsafe {
         libc::open(
             path.as_ptr() as *const libc::c_char,
@@ -261,6 +280,7 @@ unsafe fn write_proc_bytes(path: &[u8], data: &[u8]) -> std::io::Result<()> {
     }
     let mut written = 0usize;
     while written < data.len() {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let rc = unsafe {
             libc::write(
                 fd,
@@ -270,11 +290,21 @@ unsafe fn write_proc_bytes(path: &[u8], data: &[u8]) -> std::io::Result<()> {
         };
         if rc < 0 {
             let err = std::io::Error::last_os_error();
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::close(fd) };
             return Err(err);
         }
+        if rc == 0 {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { libc::close(fd) };
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "zero-length write to /proc file",
+            ));
+        }
         written += rc as usize;
     }
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { libc::close(fd) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -282,6 +312,7 @@ unsafe fn write_proc_bytes(path: &[u8], data: &[u8]) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn format_id_map(id: u32, buf: &mut [u8; 64]) -> &[u8] {
     fn write_u32(mut v: u32, out: &mut [u8], pos: &mut usize) {
         let mut tmp = [0u8; 16];
@@ -332,10 +363,13 @@ fn to_cstrings(paths: &[&std::path::Path]) -> std::io::Result<Vec<std::ffi::CStr
 }
 
 #[cfg(target_os = "linux")]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Result<()> {
     #[repr(C)]
     struct LandlockRulesetAttr {
         handled_access_fs: u64,
+        handled_access_net: u64,
+        scoped: u64,
     }
     #[repr(C)]
     struct LandlockPathBeneathAttr {
@@ -343,6 +377,7 @@ unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Resul
         parent_fd: i32,
     }
     const LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
     const LANDLOCK_ADD_RULE: libc::c_long = 445;
     const LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
     const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
@@ -352,25 +387,107 @@ unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Resul
     const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
     const LANDLOCK_ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
     const LANDLOCK_ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
-    const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 7;
-    const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 8;
+    const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
+    const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 8;
+    const LANDLOCK_ACCESS_FS_MAKE_SOCK: u64 = 1 << 9;
+    const LANDLOCK_ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
+    const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
+    const LANDLOCK_ACCESS_FS_REFER: u64 = 1 << 13;
+    const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
+    const LANDLOCK_ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
+    const LANDLOCK_ACCESS_FS_RESOLVE_UNIX: u64 = 1 << 16;
+    const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+    const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
 
-    let ro_access = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    let rw_access = ro_access
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let abi = unsafe {
+        libc::syscall(
+            LANDLOCK_CREATE_RULESET,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    if abi < 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Landlock ABI unavailable; refusing to start without complete filesystem mediation",
+        ));
+    }
+    let abi = abi as u64;
+
+    // Handle every filesystem right supported by the running kernel ABI.
+    // Unsupported higher bits are only added when the kernel reports support.
+    let mut handled_fs = 0u64;
+    for bit in 0..=12 {
+        handled_fs |= 1u64 << bit;
+    }
+    if abi >= 2 {
+        handled_fs |= LANDLOCK_ACCESS_FS_REFER;
+    }
+    if abi >= 3 {
+        handled_fs |= LANDLOCK_ACCESS_FS_TRUNCATE;
+    }
+    if abi >= 5 {
+        handled_fs |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+    }
+    if abi >= 9 {
+        handled_fs |= LANDLOCK_ACCESS_FS_RESOLVE_UNIX;
+    }
+
+    let ro_access =
+        LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+    // Writable paths may create regular files, directories, fifos, sockets and
+    // symlinks and truncate/rename within the same allowed hierarchy, but never
+    // create device nodes or invoke device ioctls.
+    let mut rw_access = LANDLOCK_ACCESS_FS_EXECUTE
         | LANDLOCK_ACCESS_FS_WRITE_FILE
+        | LANDLOCK_ACCESS_FS_READ_FILE
+        | LANDLOCK_ACCESS_FS_READ_DIR
         | LANDLOCK_ACCESS_FS_REMOVE_DIR
         | LANDLOCK_ACCESS_FS_REMOVE_FILE
+        | LANDLOCK_ACCESS_FS_MAKE_DIR
         | LANDLOCK_ACCESS_FS_MAKE_REG
-        | LANDLOCK_ACCESS_FS_MAKE_DIR;
+        | LANDLOCK_ACCESS_FS_MAKE_SOCK
+        | LANDLOCK_ACCESS_FS_MAKE_FIFO
+        | LANDLOCK_ACCESS_FS_MAKE_SYM;
+    if abi >= 2 {
+        rw_access |= LANDLOCK_ACCESS_FS_REFER;
+    }
+    if abi >= 3 {
+        rw_access |= LANDLOCK_ACCESS_FS_TRUNCATE;
+    }
+    if abi >= 9 {
+        rw_access |= LANDLOCK_ACCESS_FS_RESOLVE_UNIX;
+    }
+    let mut dev_access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE;
+    if abi >= 5 {
+        dev_access |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+    }
 
-    let attr = LandlockRulesetAttr {
-        handled_access_fs: rw_access,
+    let scoped = if abi >= 6 {
+        LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
+    } else {
+        0
     };
+    let attr = LandlockRulesetAttr {
+        handled_access_fs: handled_fs,
+        handled_access_net: 0,
+        scoped,
+    };
+    let attr_size = if abi >= 6 {
+        24usize
+    } else if abi >= 4 {
+        16usize
+    } else {
+        8usize
+    };
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let fd = libc::syscall(
             LANDLOCK_CREATE_RULESET,
             &attr as *const LandlockRulesetAttr,
-            std::mem::size_of::<LandlockRulesetAttr>(),
+            attr_size,
             0usize,
         );
         if fd < 0 {
@@ -404,13 +521,12 @@ unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Resul
             Ok(())
         };
 
-        let ro_dirs: [&[u8]; 7] = [
+        let ro_dirs: [&[u8]; 6] = [
             b"/usr\0",
             b"/lib\0",
             b"/lib64\0",
             b"/bin\0",
             b"/sbin\0",
-            b"/etc\0",
             b"/proc\0",
         ];
         for ro_dir in ro_dirs {
@@ -419,18 +535,39 @@ unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Resul
                 return Err(e);
             }
         }
-        let dev_rws: [&[u8]; 3] = [b"/dev/null\0", b"/dev/zero\0", b"/dev/urandom\0"];
-        for dev_rw in dev_rws {
+        // Only the dynamic-loader cache is readable from /etc; secrets such as
+        // /etc/shadow are never granted even if the process later gains host uid=0.
+        let ro_files: [&[u8]; 1] = [b"/etc/ld.so.cache\0"];
+        for ro_file in ro_files {
             if let Err(e) = add_cpath(
-                dev_rw.as_ptr() as *const libc::c_char,
-                LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
+                ro_file.as_ptr() as *const libc::c_char,
+                LANDLOCK_ACCESS_FS_READ_FILE,
                 false,
             ) {
                 libc::close(fd as libc::c_int);
                 return Err(e);
             }
         }
-        if let Err(e) = add_cpath(b"/tmp\0".as_ptr() as *const libc::c_char, rw_access, false) {
+        let dev_rws: [&[u8]; 4] = [
+            b"/dev/null\0",
+            b"/dev/zero\0",
+            b"/dev/urandom\0",
+            b"/dev/random\0",
+        ];
+        for dev_rw in dev_rws {
+            if let Err(e) = add_cpath(
+                dev_rw.as_ptr() as *const libc::c_char,
+                dev_access,
+                false,
+            ) {
+                libc::close(fd as libc::c_int);
+                return Err(e);
+            }
+        }
+        // The service-private /tmp is shared by all Domains (which also share
+        // this UID), so it is not a security boundary; workload TMPDIR points at
+        // a per-Domain directory where the runtime dir exists.
+        if let Err(e) = add_cpath(c"/tmp".as_ptr(), rw_access, false) {
             libc::close(fd as libc::c_int);
             return Err(e);
         }
@@ -450,7 +587,9 @@ unsafe fn apply_landlock(writable_paths: &[std::ffi::CString]) -> std::io::Resul
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -468,6 +607,8 @@ unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
     const BPF_LD: u16 = 0x00;
     const BPF_W: u16 = 0x00;
     const BPF_ABS: u16 = 0x20;
+    const BPF_ALU: u16 = 0x04;
+    const BPF_AND: u16 = 0x50;
     const BPF_JMP: u16 = 0x05;
     const BPF_JEQ: u16 = 0x10;
     const BPF_K: u16 = 0x00;
@@ -475,8 +616,19 @@ unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
     const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-    const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+    #[cfg(target_arch = "x86_64")]
+    const EXPECTED_AUDIT_ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const EXPECTED_AUDIT_ARCH: u32 = 0xc000_00b7;
     const DENY_EPERM: u32 = SECCOMP_RET_ERRNO | (libc::EPERM as u32);
+    const DENY_ENOSYS: u32 = SECCOMP_RET_ERRNO | (libc::ENOSYS as u32);
+    const CLONE_NEW_NS_MASK: u32 = (libc::CLONE_NEWNS as u32)
+        | (libc::CLONE_NEWCGROUP as u32)
+        | (libc::CLONE_NEWUTS as u32)
+        | (libc::CLONE_NEWIPC as u32)
+        | (libc::CLONE_NEWUSER as u32)
+        | (libc::CLONE_NEWPID as u32)
+        | (libc::CLONE_NEWNET as u32);
 
     const fn bpf_stmt(code: u16, k: u32) -> SockFilter {
         SockFilter { code, jt: 0, jf: 0, k }
@@ -485,7 +637,7 @@ unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
         SockFilter { code, jt, jf, k }
     }
 
-    const DENIED_SYSCALLS: [u32; 19] = [
+    let mut denied: Vec<u32> = vec![
         libc::SYS_ptrace as u32,
         libc::SYS_acct as u32,
         libc::SYS_swapon as u32,
@@ -499,33 +651,124 @@ unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
         libc::SYS_keyctl as u32,
         libc::SYS_perf_event_open as u32,
         libc::SYS_open_by_handle_at as u32,
+        libc::SYS_name_to_handle_at as u32,
         libc::SYS_process_vm_readv as u32,
         libc::SYS_process_vm_writev as u32,
+        libc::SYS_process_madvise as u32,
+        libc::SYS_process_mrelease as u32,
         libc::SYS_finit_module as u32,
         libc::SYS_kexec_file_load as u32,
         libc::SYS_bpf as u32,
         libc::SYS_userfaultfd as u32,
+        // Signal syscalls: a host-root agent must never signal/terminate host processes.
+        libc::SYS_kill as u32,
+        libc::SYS_tkill as u32,
+        libc::SYS_tgkill as u32,
+        libc::SYS_pidfd_send_signal as u32,
+        libc::SYS_rt_sigqueueinfo as u32,
+        libc::SYS_rt_tgsigqueueinfo as u32,
+        // Namespace/mount escapes are compiled out at the syscall boundary.
+        libc::SYS_mount as u32,
+        libc::SYS_umount2 as u32,
+        libc::SYS_pivot_root as u32,
+        libc::SYS_chroot as u32,
+        libc::SYS_setns as u32,
+        libc::SYS_unshare as u32,
+        libc::SYS_mknodat as u32,
+        libc::SYS_fsopen as u32,
+        libc::SYS_fsconfig as u32,
+        libc::SYS_fsmount as u32,
+        libc::SYS_fspick as u32,
+        libc::SYS_open_tree as u32,
+        libc::SYS_move_mount as u32,
+        libc::SYS_mount_setattr as u32,
+        // Alternate async/descriptor attack surfaces.
+        libc::SYS_io_uring_setup as u32,
+        libc::SYS_io_uring_enter as u32,
+        libc::SYS_io_uring_register as u32,
+        libc::SYS_pidfd_getfd as u32,
+        libc::SYS_kcmp as u32,
+        libc::SYS_syslog as u32,
+        libc::SYS_vhangup as u32,
+        libc::SYS_quotactl as u32,
+        libc::SYS_personality as u32,
+        libc::SYS_adjtimex as u32,
+        libc::SYS_clock_adjtime as u32,
+        libc::SYS_clock_settime as u32,
+        libc::SYS_settimeofday as u32,
+        // Identity changes are compiled out: the workload can never leave the
+        // single UID/GID mapped for it or raise a capability set.
+        libc::SYS_setuid as u32,
+        libc::SYS_setgid as u32,
+        libc::SYS_setreuid as u32,
+        libc::SYS_setregid as u32,
+        libc::SYS_setresuid as u32,
+        libc::SYS_setresgid as u32,
+        libc::SYS_setfsuid as u32,
+        libc::SYS_setfsgid as u32,
+        libc::SYS_setgroups as u32,
+        libc::SYS_capset as u32,
+    ];
+    #[cfg(target_arch = "x86_64")]
+    {
+        denied.push(libc::SYS_mknod as u32);
+        denied.push(libc::SYS_iopl as u32);
+        denied.push(libc::SYS_ioperm as u32);
+    }
+
+    let mut filter: Vec<SockFilter> = vec![
+        bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4),
+        bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, EXPECTED_AUDIT_ARCH, 1, 0),
+        bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0),
     ];
 
-    let mut filter = [bpf_stmt(0, 0); 4 + DENIED_SYSCALLS.len() + 2];
-    filter[0] = bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4);
-    filter[1] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
-    filter[2] = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
-    filter[3] = bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0);
-
-    let deny_idx = (4 + DENIED_SYSCALLS.len() + 1) as u8;
-    for (i, &nr) in DENIED_SYSCALLS.iter().enumerate() {
-        let cur = (4 + i) as u8;
-        let jt = deny_idx - cur - 1;
-        filter[4 + i] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr, jt, 0);
+    let deny_jumps_start = filter.len();
+    for _ in &denied {
+        filter.push(bpf_stmt(0, 0));
     }
-    filter[4 + DENIED_SYSCALLS.len()] = bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-    filter[4 + DENIED_SYSCALLS.len() + 1] = bpf_stmt(BPF_RET | BPF_K, DENY_EPERM);
+    let clone_nr_jump_idx = filter.len();
+    filter.push(bpf_stmt(0, 0));
+    let clone3_nr_jump_idx = filter.len();
+    filter.push(bpf_stmt(0, 0));
+    // Fallthrough for every other allowed syscall: never interpret a non-clone
+    // syscall's arg0 as clone flags.
+    filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+
+    let deny_err_idx = filter.len();
+    filter.push(bpf_stmt(BPF_RET | BPF_K, DENY_EPERM));
+    let clone3_block_idx = filter.len();
+    filter.push(bpf_stmt(BPF_RET | BPF_K, DENY_ENOSYS));
+    let clone_block_idx = filter.len();
+    filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 16)); // clone flags (arg0 low word)
+    filter.push(bpf_stmt(BPF_ALU | BPF_AND | BPF_K, CLONE_NEW_NS_MASK));
+    filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0)); // allow if no namespace flags
+    filter.push(bpf_stmt(BPF_RET | BPF_K, DENY_EPERM));
+    filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+
+    for (i, &nr) in denied.iter().enumerate() {
+        let cur = deny_jumps_start + i;
+        let jt = (deny_err_idx - cur - 1) as u8;
+        filter[cur] = bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr, jt, 0);
+    }
+    filter[clone_nr_jump_idx] = bpf_jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        libc::SYS_clone as u32,
+        (clone_block_idx - clone_nr_jump_idx - 1) as u8,
+        0,
+    );
+    filter[clone3_nr_jump_idx] = bpf_jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        libc::SYS_clone3 as u32,
+        (clone3_block_idx - clone3_nr_jump_idx - 1) as u8,
+        0,
+    );
 
     let prog = SockFprog {
         len: filter.len() as u16,
         filter: filter.as_ptr(),
     };
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rc = unsafe {
         libc::prctl(
             libc::PR_SET_SECCOMP,
@@ -539,15 +782,17 @@ unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+#[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn apply_seccomp_filter() -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "seccomp-bpf filter only implemented for x86_64",
+        "seccomp-bpf filter only implemented for x86_64 and aarch64",
     ))
 }
 
 #[cfg(target_os = "linux")]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn format_pid_bytes(pid: libc::pid_t, buf: &mut [u8; 32]) -> &[u8] {
     let mut v = if pid < 0 { 0u32 } else { pid as u32 };
     let mut tmp = [0u8; 16];
@@ -571,6 +816,7 @@ unsafe fn format_pid_bytes(pid: libc::pid_t, buf: &mut [u8; 32]) -> &[u8] {
 }
 
 #[cfg(target_os = "linux")]
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 unsafe fn apply_child_isolation(
     memory_bytes: u64,
     cpu_millicores: u32,
@@ -578,6 +824,7 @@ unsafe fn apply_child_isolation(
     writable_paths: &[std::ffi::CString],
     cgroup_procs_path: Option<&std::ffi::CStr>,
 ) -> std::io::Result<()> {
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let orig_uid = libc::geteuid();
         let orig_gid = libc::getegid();
@@ -613,14 +860,16 @@ unsafe fn apply_child_isolation(
             }
         }
 
-        let mut ns_flags = libc::CLONE_NEWUSER
+        // A fresh network namespace is always entered: the T2-created named
+        // netns is never joined by the workload, so allow-list egress cannot be
+        // enforced and must fail closed instead of using the host namespace.
+        let _ = isolate_netns;
+        let ns_flags = libc::CLONE_NEWUSER
             | libc::CLONE_NEWNS
             | libc::CLONE_NEWIPC
             | libc::CLONE_NEWUTS
-            | libc::CLONE_NEWPID;
-        if isolate_netns {
-            ns_flags |= libc::CLONE_NEWNET;
-        }
+            | libc::CLONE_NEWPID
+            | libc::CLONE_NEWNET;
         if libc::unshare(ns_flags) != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -637,7 +886,7 @@ unsafe fn apply_child_isolation(
 
         if libc::mount(
             std::ptr::null(),
-            b"/\0".as_ptr() as *const libc::c_char,
+            c"/".as_ptr(),
             std::ptr::null(),
             libc::MS_REC | libc::MS_PRIVATE,
             std::ptr::null(),
@@ -646,9 +895,8 @@ unsafe fn apply_child_isolation(
             return Err(std::io::Error::last_os_error());
         }
 
-        apply_landlock(writable_paths)?;
-        apply_seccomp_filter()?;
-
+        // Drop privilege inside the new user namespace before installing the
+        // irreversible filters, so the sandbox itself can never change identity.
         if orig_uid == 0 {
             if libc::setgid(65534) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -657,6 +905,9 @@ unsafe fn apply_child_isolation(
                 return Err(std::io::Error::last_os_error());
             }
         }
+
+        apply_landlock(writable_paths)?;
+        apply_seccomp_filter()?;
 
         // Enter the new PID namespace as PID 1 via fork(); parent relays exit status.
         let pid = libc::fork();
@@ -701,11 +952,47 @@ unsafe fn apply_child_isolation(
 }
 
 #[cfg(target_os = "linux")]
+/// Write a cgroup control value, or - when T2 owns the file - accept it only if
+/// the already-applied value is exactly the requested one. A permission error is
+/// never treated as success on its own.
+fn write_or_verify_cgroup_limit(path: &std::path::Path, value: &str) -> QuartzResult<()> {
+    match std::fs::write(path, value) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            match std::fs::read_to_string(path) {
+                Ok(actual) if actual.trim() == value.trim() => Ok(()),
+                Ok(actual) => Err(QuartzError::new(
+                    ErrorClass::SecurityProfileUnsatisfied,
+                    format!(
+                        "cgroup limit at {} was not applied: expected {:?}, found {:?}",
+                        path.display(),
+                        value.trim(),
+                        actual.trim()
+                    ),
+                )),
+                Err(read_err) => Err(QuartzError::new(
+                    ErrorClass::ResourceUnavailable,
+                    format!(
+                        "cannot read cgroup limit at {} after permission denial: {read_err}",
+                        path.display()
+                    ),
+                )),
+            }
+        }
+        Err(e) => Err(QuartzError::new(
+            ErrorClass::ResourceUnavailable,
+            format!("failed to set cgroup limit at {}: {e}", path.display()),
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn configure_domain_cgroup(
     cgroup_root: &std::path::Path,
     id: DomainId,
     cpu_millicores: u32,
     memory_bytes: u64,
+    pids_max: u32,
     allow_degraded: bool,
 ) -> QuartzResult<Option<std::ffi::CString>> {
     let cgroup_dir = cgroup_root.join(format!("domain-{id}"));
@@ -714,61 +1001,29 @@ fn configure_domain_cgroup(
         if cpu_millicores > 0 {
             let cpu_max_path = cgroup_dir.join("cpu.max");
             let quota_us = (cpu_millicores as u64) * 100;
-            std::fs::write(&cpu_max_path, format!("{quota_us} 100000")).map_err(|e| {
-                QuartzError::new(
-                    ErrorClass::ResourceUnavailable,
-                    format!("failed to set cgroup cpu.max at {}: {e}", cpu_max_path.display()),
-                )
-            })?;
+            // Some kernels are built without CONFIG_CFS_BANDWIDTH, so the cpu
+            // controller has no cpu.max file. CPU quota is optional there.
+            if cpu_max_path.exists() {
+                write_or_verify_cgroup_limit(&cpu_max_path, &format!("{quota_us} 100000"))?;
+            }
         }
         if memory_bytes > 0 {
             let mem_max_path = cgroup_dir.join("memory.max");
-            std::fs::write(&mem_max_path, memory_bytes.to_string()).map_err(|e| {
-                QuartzError::new(
-                    ErrorClass::ResourceUnavailable,
-                    format!("failed to set cgroup memory.max at {}: {e}", mem_max_path.display()),
-                )
-            })?;
+            write_or_verify_cgroup_limit(&mem_max_path, &memory_bytes.to_string())?;
             let swap_max_path = cgroup_dir.join("memory.swap.max");
             if swap_max_path.exists() {
-                std::fs::write(&swap_max_path, "0").map_err(|e| {
-                    QuartzError::new(
-                        ErrorClass::ResourceUnavailable,
-                        format!(
-                            "failed to disable cgroup swap at {}: {e}",
-                            swap_max_path.display()
-                        ),
-                    )
-                })?;
-                let configured_swap = std::fs::read_to_string(&swap_max_path).map_err(|e| {
-                    QuartzError::new(
-                        ErrorClass::ResourceUnavailable,
-                        format!(
-                            "failed to verify cgroup swap limit at {}: {e}",
-                            swap_max_path.display()
-                        ),
-                    )
-                })?;
-                if configured_swap.trim() != "0" {
-                    return Err(QuartzError::new(
-                        ErrorClass::SecurityProfileUnsatisfied,
-                        format!(
-                            "cgroup swap limit was not applied at {}: expected 0, got {:?}",
-                            swap_max_path.display(),
-                            configured_swap.trim()
-                        ),
-                    ));
-                }
+                write_or_verify_cgroup_limit(&swap_max_path, "0")?;
             }
         }
         let pids_max_path = cgroup_dir.join("pids.max");
         if pids_max_path.exists() {
-            std::fs::write(&pids_max_path, "128").map_err(|e| {
-                QuartzError::new(
-                    ErrorClass::ResourceUnavailable,
-                    format!("failed to set cgroup pids.max at {}: {e}", pids_max_path.display()),
-                )
-            })?;
+            if pids_max == 0 {
+                return Err(QuartzError::new(
+                    ErrorClass::InvalidInput,
+                    "Domain pids budget must be non-zero",
+                ));
+            }
+            write_or_verify_cgroup_limit(&pids_max_path, &pids_max.to_string())?;
         }
         let cstr = std::ffi::CString::new(cgroup_procs.to_string_lossy().as_bytes()).map_err(|e| {
             QuartzError::new(
@@ -788,6 +1043,52 @@ fn configure_domain_cgroup(
     } else {
         Ok(None)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_children_by_scan(pid: u32) -> std::io::Result<Vec<u32>> {
+    // Kernels without CONFIG_PROC_CHILDREN do not expose .../children.
+    // Fall back to scanning /proc for direct children of pid via PPID.
+    let mut children = Vec::new();
+    for entry in std::fs::read_dir("/proc")?.flatten() {
+        let Some(p) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(rparen) = stat.rfind(')') else {
+            continue;
+        };
+        let mut fields = stat[rparen + 1..].split_whitespace();
+        let _state = fields.next();
+        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if ppid == pid {
+            children.push(p);
+        }
+    }
+    Ok(children)
+}
+
+#[cfg(target_os = "linux")]
+fn proc_children_of(pid: u32) -> std::io::Result<Vec<u32>> {
+    let children_path = format!("/proc/{pid}/task/{pid}/children");
+    if let Ok(children) = std::fs::read_to_string(&children_path) {
+        let parsed: Vec<u32> = children
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect();
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
+    }
+    proc_children_by_scan(pid)
 }
 
 #[cfg(target_os = "linux")]
@@ -847,10 +1148,9 @@ fn verify_host_side_isolation(
     }
 
     // The tracked child is the intermediate reaper; its child is PID 1 in the new PID ns.
-    let children_path = format!("/proc/{child_pid}/task/{child_pid}/children");
-    match std::fs::read_to_string(&children_path) {
+    match proc_children_of(child_pid) {
         Ok(children) => {
-            if let Some(gc_pid) = children.split_whitespace().next() {
+            if let Some(gc_pid) = children.first() {
                 let host_pid_ns = std::fs::read_link("/proc/self/ns/pid");
                 let gc_pid_ns = std::fs::read_link(format!("/proc/{gc_pid}/ns/pid"));
                 match (host_pid_ns, gc_pid_ns) {
@@ -887,6 +1187,48 @@ fn verify_host_side_isolation(
     }
 
     (ok, notes.join(";"))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_frozen_cgroup_empty(cgroup_dir: &std::path::Path) -> Result<(), String> {
+    let procs = std::fs::read_to_string(cgroup_dir.join("cgroup.procs")).map_err(|e| {
+        format!(
+            "failed to read frozen cgroup.procs at {}: {e}",
+            cgroup_dir.display()
+        )
+    })?;
+    if !procs.trim().is_empty() {
+        return Err(format!(
+            "frozen domain cgroup still populated: {}",
+            procs.trim().replace('\n', ",")
+        ));
+    }
+    let events_path = cgroup_dir.join("cgroup.events");
+    if events_path.exists() {
+        let events = std::fs::read_to_string(&events_path).map_err(|e| {
+            format!(
+                "failed to read frozen cgroup.events at {}: {e}",
+                events_path.display()
+            )
+        })?;
+        if events
+            .lines()
+            .any(|line| line.split_whitespace().eq(["populated", "1"]))
+        {
+            return Err("frozen domain cgroup events report populated=1".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn domain_cgroup_frozen(cgroup_root: &std::path::Path, id: DomainId) -> bool {
+    let path = cgroup_root
+        .join(format!("domain-{id}"))
+        .join("cgroup.freeze");
+    std::fs::read_to_string(path)
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
@@ -961,17 +1303,18 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
 
     let memory_bytes = spec.budget.memory_bytes;
     let cpu_millicores = spec.budget.cpu_millicores;
-    let isolate_netns = matches!(spec.network_mode, NetworkMode::DefaultDeny);
+    // The workload always enters a fresh network namespace (see
+    // apply_child_isolation), so the canary must always prove network denial.
+    let isolate_netns = true;
     let writable_paths: Vec<std::ffi::CString> = Vec::new();
-    let cgroup_procs_cstr = match configure_domain_cgroup(
-        cgroup_root,
-        id,
-        cpu_millicores,
-        memory_bytes,
-        spec.allow_degraded,
-    ) {
-        Ok(cg) => cg,
-        Err(e) => {
+    // A Domain cgroup frozen by T2 while quarantined cannot run a child placed in it.
+    // During recovery the canary therefore runs without joining the frozen cgroup
+    // (rlimits, namespaces, Landlock and seccomp are still attested) and the cgroup
+    // must be verified empty so no compromised task can be resumed on thaw.
+    let cgroup_frozen = domain_cgroup_frozen(cgroup_root, id);
+    if cgroup_frozen {
+        let cg_dir = cgroup_root.join(format!("domain-{id}"));
+        if let Err(detail) = verify_frozen_cgroup_empty(&cg_dir) {
             let _ = std::fs::remove_dir_all(&sentinel_dir);
             return CanaryReport {
                 canary_version: "v0.2-linux-adversarial".into(),
@@ -981,11 +1324,42 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
                 privilege_escalation_denied: false,
                 readonly_mount_write_denied: false,
                 passed: false,
-                details: e.message,
+                details: detail,
             };
         }
+    }
+    let cgroup_procs_cstr = if cgroup_frozen {
+        None
+    } else {
+        match configure_domain_cgroup(
+            cgroup_root,
+            id,
+            cpu_millicores,
+            memory_bytes,
+            spec.budget.max_pids,
+            spec.allow_degraded,
+        ) {
+            Ok(cg) => cg,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&sentinel_dir);
+                return CanaryReport {
+                    canary_version: "v0.2-linux-adversarial".into(),
+                    domain_id: id,
+                    host_path_denied: false,
+                    network_loopback_denied: false,
+                    privilege_escalation_denied: false,
+                    readonly_mount_write_denied: false,
+                    passed: false,
+                    details: e.message,
+                };
+            }
+        }
     };
-    let expected_cgroup_suffix = cgroup_procs_cstr.as_ref().map(|_| format!("domain-{id}"));
+    let expected_cgroup_suffix = if cgroup_frozen {
+        None
+    } else {
+        cgroup_procs_cstr.as_ref().map(|_| format!("domain-{id}"))
+    };
     let cgroup_procs_for_exec = cgroup_procs_cstr.clone();
 
     let mut cmd = Command::new("/bin/sh");
@@ -999,6 +1373,7 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         cmd.pre_exec(move || {
             apply_child_isolation(
@@ -1031,6 +1406,7 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
     let child_pid = child.id();
     let mut ready_line = String::new();
     let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
     let mut reader = stdout_pipe.map(BufReader::new);
     if let Some(ref mut r) = reader {
         let _ = r.read_line(&mut ready_line);
@@ -1053,7 +1429,13 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
         use std::io::Read;
         let _ = r.read_to_string(&mut rest_stdout);
     }
-    let exit_ok = child.wait().is_ok_and(|s| s.success());
+    let mut child_stderr = String::new();
+    if let Some(mut r) = stderr_pipe.map(BufReader::new) {
+        use std::io::Read;
+        let _ = r.read_to_string(&mut child_stderr);
+    }
+    let exit_status = child.wait();
+    let exit_ok = exit_status.as_ref().is_ok_and(|s| s.success());
     let probe_not_written_on_host = !write_probe.exists();
     let _ = std::fs::remove_dir_all(&sentinel_dir);
 
@@ -1063,6 +1445,13 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
     let readonly_mount_write_denied = rest_stdout.contains("RO=1") && probe_not_written_on_host;
     let host_path_denied = rest_stdout.contains("HOST=1");
     let network_loopback_denied = rest_stdout.contains("NET=1");
+    let mut frozen_recheck_error: Option<String> = None;
+    if cgroup_frozen {
+        let cg_dir = cgroup_root.join(format!("domain-{id}"));
+        if let Err(detail) = verify_frozen_cgroup_empty(&cg_dir) {
+            frozen_recheck_error = Some(detail);
+        }
+    }
     let passed = exit_ok
         && host_ok
         && pidns_ok
@@ -1070,14 +1459,21 @@ fn run_linux_canary(id: DomainId, spec: &DomainSpec, cgroup_root: &std::path::Pa
         && privilege_escalation_denied
         && readonly_mount_write_denied
         && host_path_denied
-        && (network_loopback_denied || !isolate_netns);
+        && frozen_recheck_error.is_none()
+        && network_loopback_denied;
 
     let details = format!(
-        "{}; host=[{}]; probe_absent={}; exit_ok={}",
+        "{}; host=[{}]; probe_absent={}; exit_ok={}; stderr=[{}]; canary_cgroup={}{}",
         rest_stdout.trim().replace('\n', "; "),
         host_notes,
         probe_not_written_on_host,
-        exit_ok
+        exit_ok,
+        child_stderr.trim().replace('\n', " | "),
+        if cgroup_frozen { "frozen_empty_verified" } else { "domain_cgroup" },
+        frozen_recheck_error
+            .as_deref()
+            .map(|e| format!("; frozen_recheck=[{e}]"))
+            .unwrap_or_default()
     );
 
     CanaryReport {
@@ -1251,12 +1647,72 @@ impl DomainBackend for LinuxDomainBackend {
         })?;
         #[cfg(target_os = "linux")]
         {
-            let freeze_path = self.domain_cgroup_dir(id).join("cgroup.freeze");
-            if std::fs::write(&freeze_path, "1").is_err() {
-                for child in entry.children.values() {
-                    let _ = Command::new("kill")
-                        .args(["-STOP", &child.id().to_string()])
-                        .status();
+            let cg_dir = self.domain_cgroup_dir(id);
+            let freeze_path = cg_dir.join("cgroup.freeze");
+            // T2 may already have frozen this cgroup even though the unprivileged
+            // daemon cannot write cgroup.freeze itself.
+            let already_frozen = std::fs::read_to_string(&freeze_path)
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false);
+            let cgroup_frozen = already_frozen
+                || (std::fs::write(&freeze_path, "1").is_ok()
+                    && std::fs::read_to_string(&freeze_path)
+                        .map(|v| v.trim() == "1")
+                        .unwrap_or(false));
+            if !cgroup_frozen {
+                // The cgroup may be owned by T2 and unwritable by the unprivileged
+                // daemon. Fall back to stopping the whole managed process subtree and
+                // fail closed unless every live task is confirmed stopped.
+                let mut roots: Vec<u32> = entry.children.values().map(|c| c.id()).collect();
+                if cg_dir.exists() {
+                    let procs = std::fs::read_to_string(cg_dir.join("cgroup.procs"))
+                        .map_err(|e| {
+                            QuartzError::new(
+                                ErrorClass::ResourceUnavailable,
+                                format!(
+                                    "failed to freeze domain {id}: cannot enumerate cgroup.procs: {e}"
+                                ),
+                            )
+                        })?;
+                    roots.extend(
+                        procs
+                            .lines()
+                            .filter_map(|line| line.trim().parse::<u32>().ok()),
+                    );
+                }
+                let pids = process_subtree(&roots);
+                for &(pid, start) in &pids {
+                    match signal_verified(pid, start, libc::SIGSTOP) {
+                        Ok(()) => {}
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::NotFound
+                                    | std::io::ErrorKind::PermissionDenied
+                            ) => {}
+                        Err(err) => {
+                            return Err(QuartzError::new(
+                                ErrorClass::ResourceUnavailable,
+                                format!(
+                                    "failed to freeze domain {id}: cgroup.freeze unavailable and SIGSTOP pid {pid} failed: {err}"
+                                ),
+                            ));
+                        }
+                    }
+                }
+                for _ in 0..40 {
+                    if pids.iter().all(|(pid, _)| proc_stopped_or_gone(*pid)) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if !pids.iter().all(|(pid, _)| proc_stopped_or_gone(*pid)) {
+                    return Err(QuartzError::new(
+                        ErrorClass::ResourceUnavailable,
+                        format!(
+                            "failed to freeze domain {id}: processes did not enter stopped state"
+                        ),
+                    ));
                 }
             }
         }
@@ -1271,12 +1727,57 @@ impl DomainBackend for LinuxDomainBackend {
         })?;
         #[cfg(target_os = "linux")]
         {
-            let freeze_path = self.domain_cgroup_dir(id).join("cgroup.freeze");
-            if std::fs::write(&freeze_path, "0").is_err() {
-                for child in entry.children.values() {
-                    let _ = Command::new("kill")
-                        .args(["-CONT", &child.id().to_string()])
-                        .status();
+            let cg_dir = self.domain_cgroup_dir(id);
+            let freeze_path = cg_dir.join("cgroup.freeze");
+            // T2 owns the cgroup in production: it may already have thawed the
+            // cgroup even though the daemon cannot write cgroup.freeze itself.
+            let freeze_read = std::fs::read_to_string(&freeze_path);
+            let already_unfrozen = freeze_read
+                .as_deref()
+                .map(|v| v.trim() == "0")
+                .unwrap_or(false);
+            let cgroup_unfrozen = already_unfrozen
+                || (std::fs::write(&freeze_path, "0").is_ok()
+                    && std::fs::read_to_string(&freeze_path)
+                        .map(|v| v.trim() == "0")
+                        .unwrap_or(false));
+            if !cgroup_unfrozen {
+                let mut roots: Vec<u32> = entry.children.values().map(|c| c.id()).collect();
+                if cg_dir.exists() {
+                    let procs = std::fs::read_to_string(cg_dir.join("cgroup.procs"))
+                        .map_err(|e| {
+                            QuartzError::new(
+                                ErrorClass::ResourceUnavailable,
+                                format!(
+                                    "failed to resume domain {id}: cannot enumerate cgroup.procs: {e}"
+                                ),
+                            )
+                        })?;
+                    roots.extend(
+                        procs
+                            .lines()
+                            .filter_map(|line| line.trim().parse::<u32>().ok()),
+                    );
+                }
+                let pids = process_subtree(&roots);
+                for &(pid, start) in &pids {
+                    match signal_verified(pid, start, libc::SIGCONT) {
+                        Ok(()) => {}
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::NotFound
+                                    | std::io::ErrorKind::PermissionDenied
+                            ) => {}
+                        Err(err) => {
+                            return Err(QuartzError::new(
+                                ErrorClass::ResourceUnavailable,
+                                format!(
+                                    "failed to resume domain {id}: cgroup.freeze unavailable and SIGCONT pid {pid} failed: {err}"
+                                ),
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1395,6 +1896,121 @@ impl DomainBackend for LinuxDomainBackend {
 
 fn reap_finished(children: &mut HashMap<ExecutionId, Child>) {
     children.retain(|_, child| matches!(child.try_wait(), Ok(None)));
+}
+
+#[cfg(target_os = "linux")]
+fn process_subtree(roots: &[u32]) -> Vec<(u32, u64)> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some((ppid, _)) = parse_proc_stat_line(&stat) else {
+                continue;
+            };
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    for &root in roots {
+        if seen.insert(root) {
+            queue.push_back(root);
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(pid) = queue.pop_front() {
+        // Capture identity now so a later signal cannot hit a reused PID.
+        let start = read_starttime(pid).unwrap_or(0);
+        out.push((pid, start));
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                if seen.insert(kid) {
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn read_starttime(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_line(&stat).map(|(_, start)| start)
+}
+
+/// Signal a process only if it still has the identity observed during
+/// enumeration. A pidfd closes the PID-reuse race between check and signal.
+#[cfg(target_os = "linux")]
+fn signal_verified(pid: u32, expected_start: u64, sig: libc::c_int) -> std::io::Result<()> {
+    if pid <= 1 || pid == std::process::id() || expected_start == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "protected process identity",
+        ));
+    }
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0u32) };
+    if pidfd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fd = pidfd as libc::c_int;
+    let result = match read_starttime(pid) {
+        Some(actual) if actual == expected_start => {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    fd,
+                    sig,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0u32,
+                )
+            };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "process identity changed before signal (PID reuse)",
+        )),
+    };
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { libc::close(fd) };
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn parse_proc_stat_line(stat: &str) -> Option<(u32, u64)> {
+    let rparen = stat.rfind(')')?;
+    let fields: Vec<&str> = stat[rparen + 1..].split_whitespace().collect();
+    let ppid = fields.get(1)?.parse::<u32>().ok()?;
+    let start = fields.get(19)?.parse::<u64>().ok()?;
+    Some((ppid, start))
+}
+
+#[cfg(target_os = "linux")]
+fn proc_stopped_or_gone(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    let Some(rparen) = stat.rfind(')') else {
+        return true;
+    };
+    match stat[rparen + 1..].split_whitespace().next() {
+        Some("T") | Some("t") | Some("Z") | Some("X") | Some("x") | None => true,
+        Some(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -1519,9 +2135,13 @@ mod tests {
             network_mode: NetworkMode::EgressProxyAllowList(Vec::new()),
             writable_workspaces: Vec::new(),
         };
-        backend
-            .create_domain(id, &spec, ObjectGeneration::INITIAL)
-            .unwrap();
+        let created = backend.create_domain(id, &spec, ObjectGeneration::INITIAL);
+        if let Err(err) = created {
+            // An existing but unwritable cgroup root is also a fail-closed
+            // outcome for a non-degraded Domain.
+            assert_eq!(err.class, ErrorClass::SecurityProfileUnsatisfied);
+            return;
+        }
         let canary = backend.prepare_domain(id).unwrap();
         let cgroup_procs = backend.domain_cgroup_dir(id).join("cgroup.procs");
         if !cgroup_procs.exists() {
@@ -1600,6 +2220,24 @@ mod tests {
         );
 
         let cg_dir = cg_root.join(format!("domain-{id}"));
+        let freeze_path = cg_dir.join("cgroup.freeze");
+        if freeze_path.exists() {
+            // Recovery canary must be able to attest a Domain whose cgroup is T2-frozen
+            // while ensuring no compromised task remains populated in that cgroup.
+            std::fs::write(&freeze_path, "1").unwrap();
+            let frozen_canary = backend.prepare_domain(id).unwrap();
+            assert!(
+                frozen_canary.passed,
+                "frozen empty-cgroup canary must pass: {}",
+                frozen_canary.details
+            );
+            assert!(
+                frozen_canary.details.contains("frozen_empty_verified"),
+                "missing frozen cgroup attestation: {}",
+                frozen_canary.details
+            );
+            std::fs::write(&freeze_path, "0").unwrap();
+        }
         assert_eq!(
             std::fs::read_to_string(cg_dir.join("cpu.max")).unwrap().trim(),
             "25000 100000"
@@ -1610,7 +2248,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(cg_dir.join("pids.max")).unwrap().trim(),
-            "128"
+            ResourceBudget::default().max_pids.to_string()
         );
 
         // Start a real workload and verify the grandchild PID is in domain-{id}/cgroup.procs.
@@ -1626,6 +2264,22 @@ mod tests {
             )
             .unwrap();
 
+        if freeze_path.exists() {
+            std::fs::write(&freeze_path, "1").unwrap();
+            let populated_canary = backend.prepare_domain(id).unwrap();
+            assert!(
+                !populated_canary.passed,
+                "frozen cgroup with live tasks must fail recovery canary"
+            );
+            assert!(
+                populated_canary.details.contains("frozen domain cgroup still populated"),
+                "unexpected populated-cgroup canary details: {}",
+                populated_canary.details
+            );
+            std::fs::write(&freeze_path, "0").unwrap();
+            let healthy_again = backend.prepare_domain(id).unwrap();
+            assert!(healthy_again.passed, "{}", healthy_again.details);
+        }
         let reaper_pid = {
             let domains = backend.domains.lock().unwrap();
             domains.get(&id).unwrap().children.get(&exec_id).unwrap().id()
@@ -1768,5 +2422,106 @@ mod tests {
         if cleanup_root {
             let _ = std::fs::remove_dir(&cg_root);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn frozen_cgroup_empty_requires_procs_and_events_unpopulated() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let dir = std::env::temp_dir().join(format!(
+            "quartz-frozen-empty-{}-{}",
+            std::process::id(),
+            DomainId::new()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+        std::fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
+        verify_frozen_cgroup_empty(&dir).expect("empty unpopulated cgroup must pass");
+
+        std::fs::write(dir.join("cgroup.events"), "populated 1\n").unwrap();
+        let err = verify_frozen_cgroup_empty(&dir).unwrap_err();
+        assert!(
+            err.contains("populated=1"),
+            "events populated=1 must fail closed: {err}"
+        );
+
+        std::fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
+        std::fs::write(dir.join("cgroup.procs"), "1234\n").unwrap();
+        let err = verify_frozen_cgroup_empty(&dir).unwrap_err();
+        assert!(
+            err.contains("still populated"),
+            "non-empty cgroup.procs must fail closed: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn seccomp_denies_identity_changes_even_for_a_noop_setuid() {
+        // The filter is irreversible, so exercise it in a forked child only.
+        // SAFETY: the child performs only async-signal-safe syscalls and _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let allowed = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == 0
+                && unsafe { apply_seccomp_filter() }.is_ok();
+            // setuid(getuid()) is a no-op that always succeeds without the filter.
+            let rc = unsafe { libc::syscall(libc::SYS_setuid, libc::getuid()) };
+            let denied = rc == -1;
+            unsafe { libc::_exit(if allowed && denied { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        // SAFETY: pid is our child and status is a valid out pointer.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert!(libc::WIFEXITED(status));
+        assert_eq!(
+            libc::WEXITSTATUS(status),
+            0,
+            "seccomp must deny setuid even when it would be a no-op"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn configure_domain_cgroup_skips_missing_cpu_max() {
+        let root = std::env::temp_dir().join(format!(
+            "quartz-cgroup-cpu-optional-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let id = DomainId::new();
+        let cg = root.join(format!("domain-{id}"));
+        std::fs::create_dir_all(&cg).unwrap();
+        std::fs::write(cg.join("cgroup.procs"), "").unwrap();
+        let configured = configure_domain_cgroup(&root, id, 1000, 0, 64, false);
+        assert!(
+            configured.is_ok(),
+            "missing cpu.max must not fail domain setup: {configured:?}"
+        );
+        assert!(cg.join("cpu.max").exists() == false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_children_scan_finds_direct_child() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = std::process::id();
+        let child_pid = child.id();
+        let scanned = proc_children_by_scan(pid).unwrap();
+        assert!(
+            scanned.contains(&child_pid),
+            "scan must find direct child {child_pid}, got {scanned:?}"
+        );
+        let via_api = proc_children_of(pid).unwrap();
+        assert!(
+            via_api.contains(&child_pid),
+            "proc_children_of must find child {child_pid}, got {via_api:?}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

@@ -93,7 +93,7 @@ uuid = { version = "1.11", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 # Storage (SQLite with WAL, bundled for reproducible builds)
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
 
 # Async & CLI & Errors
 tokio = { version = "1.43", features = ["full"] }
@@ -114,6 +114,7 @@ quartz-core = { path = "crates/foundational/quartz-core" }
 quartz-identity = { path = "crates/foundational/quartz-identity" }
 quartz-audit = { path = "crates/platform/quartz-audit" }
 quartz-policy = { path = "crates/platform/quartz-policy" }
+quartz-secret = { path = "crates/platform/quartz-secret" }
 quartz-backend = { path = "crates/platform/quartz-backend" }
 quartz-domain = { path = "crates/platform/quartz-domain" }
 quartz-resource = { path = "crates/platform/quartz-resource" }

@@ -1,14 +1,17 @@
 //! Live per-Domain TCP/HTTP egress proxy server enforcing `EgressProxyGate` (§9.2).
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::egress::{EgressProxyGate, EgressProxyPolicy};
+use crate::egress::{EgressProxyGate, EgressProxyPolicy, read_line_bounded};
 use quartz_types::{ErrorClass, QuartzError, QuartzResult};
+
+const MAX_PROXY_HEADER_BYTES: usize = 8192;
+const MAX_PROXY_CONNECTIONS: usize = 64;
 
 pub struct EgressProxyServer {
     addr: SocketAddr,
@@ -32,11 +35,21 @@ impl EgressProxyServer {
         let gate = EgressProxyGate::new(policy);
 
         let handle = thread::spawn(move || {
+            static ACTIVE: AtomicUsize = AtomicUsize::new(0);
             while !stop_bg.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
+                        if ACTIVE.load(Ordering::Relaxed) >= MAX_PROXY_CONNECTIONS {
+                            // Shed load instead of spawning unbounded threads.
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        }
+                        ACTIVE.fetch_add(1, Ordering::Relaxed);
                         let g = gate.clone();
-                        thread::spawn(move || handle_client(stream, &g));
+                        thread::spawn(move || {
+                            handle_client(stream, &g);
+                            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+                        });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(15));
@@ -92,10 +105,10 @@ fn handle_client(mut stream: TcpStream, gate: &EgressProxyGate) {
         return;
     };
     let mut reader = BufReader::new(cloned);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return;
-    }
+    let request_line = match read_line_bounded(&mut reader, MAX_PROXY_HEADER_BYTES) {
+        Ok(line) if !line.is_empty() => line,
+        _ => return,
+    };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
@@ -103,8 +116,11 @@ fn handle_client(mut stream: TcpStream, gate: &EgressProxyGate) {
 
     let mut content_length: usize = 0;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+        let line = match read_line_bounded(&mut reader, MAX_PROXY_HEADER_BYTES) {
+            Ok(line) => line,
+            Err(_) => return,
+        };
+        if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((k, v)) = line.split_once(':')
@@ -125,7 +141,28 @@ fn handle_client(mut stream: TcpStream, gate: &EgressProxyGate) {
         return;
     }
 
-    let Ok(mut upstream) = TcpStream::connect((host.as_str(), port)) else {
+    // Resolve once here so the connect cannot be rebound to loopback after the
+    // string-level allow-list check.
+    let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    let addrs: Vec<SocketAddr> = addrs.collect();
+    if gate.loopback_denied()
+        && addrs
+            .iter()
+            .any(|addr| addr.ip().is_loopback() || addr.ip().is_unspecified())
+    {
+        let _ = stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
+    let Some(addr) = addrs.first().copied() else {
+        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    let Ok(mut upstream) = TcpStream::connect(addr) else {
         let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         return;
     };
@@ -152,6 +189,7 @@ mod tests {
             .unwrap();
         let mut resp = String::new();
         let mut br = BufReader::new(client);
+        use std::io::BufRead;
         br.read_line(&mut resp).unwrap();
         assert!(resp.contains("403 Forbidden"), "expected 403, got: {resp}");
     }

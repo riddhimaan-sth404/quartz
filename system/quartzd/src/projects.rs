@@ -5,11 +5,15 @@ use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use quartz_api::{ProjectOperation, ProjectRequest, ipc_linux::extract_live_peer_credentials};
+use quartz_api::{ProjectOperation, ProjectRequest, ipc_linux::extract_live_peer_credentials_and_pidfd};
 use quartz_store::{PlatformStore, ProjectRecord};
 use quartz_types::{ApiVersion, ErrorClass, QuartzError, QuartzResult};
 
-pub fn start(state: &Path) -> Result<(), Box<dyn Error>> {
+pub fn start(
+    state: &Path,
+    monitor: crate::SharedMonitor,
+    daemon: crate::SharedDaemon,
+) -> Result<(), Box<dyn Error>> {
     let store = PlatformStore::open(state.join("projects.db"))?;
     let path = quartz_api::project_socket();
     // The containing runtime directory is writable by the service only.
@@ -25,13 +29,34 @@ pub fn start(state: &Path) -> Result<(), Box<dyn Error>> {
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                let Ok(peer) = extract_live_peer_credentials(&stream) else {
+                let Ok((peer, _peer_pidfd)) = extract_live_peer_credentials_and_pidfd(&stream) else {
                     continue;
                 };
-                let result = receive(&mut stream).and_then(|request| {
+                let result = (|| -> QuartzResult<Vec<ProjectRecord>> {
                     peer.validate_live()?;
+                    // The projects endpoint must apply the same agent/root-escape
+                    // classification and active containment as the platform socket.
+                    let assessment = {
+                        let mut m = monitor.lock().map_err(|_| {
+                            QuartzError::new(
+                                ErrorClass::RecoveryRequired,
+                                "monitor lock poisoned",
+                            )
+                        })?;
+                        m.assess_peer(peer.pid)
+                    };
+                    let allowed = assessment.human_only_allowed();
+                    let violations = assessment.violations;
+                    crate::handle_violations(&daemon, &monitor, violations);
+                    if !allowed {
+                        return Err(QuartzError::new(
+                            ErrorClass::Unauthorized,
+                            "agent or compromised peer rejected on project socket",
+                        ));
+                    }
+                    let request = receive(&mut stream)?;
                     dispatch(&store, peer.uid, request)
-                });
+                })();
                 if stream
                     .set_write_timeout(Some(Duration::from_secs(1)))
                     .is_ok()

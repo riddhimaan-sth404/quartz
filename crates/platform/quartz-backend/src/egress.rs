@@ -147,6 +147,39 @@ impl EgressProxyGate {
         }
         Ok(())
     }
+
+    /// Whether the policy requires loopback destinations to be denied. Callers
+    /// that resolve a hostname themselves must re-check the resolved addresses.
+    pub fn loopback_denied(&self) -> bool {
+        self.policy.deny_host_loopback
+    }
+}
+
+/// Bounded line reader: an untrusted local peer must not be able to force
+/// unbounded allocation in the proxy.
+pub(crate) fn read_line_bounded<R: std::io::BufRead>(
+    reader: &mut R,
+    max: usize,
+) -> std::io::Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = std::io::Read::read(reader, &mut byte)?;
+        if n == 0 {
+            break;
+        }
+        if line.len() >= max {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "proxy header line exceeds limit",
+            ));
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -200,15 +233,14 @@ impl EgressProxyServer {
 
     /// Accept and enforce policy on a single HTTP/CONNECT connection.
     pub fn serve_one(&self) -> QuartzResult<()> {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufReader, Write};
         let (mut stream, _) = self.listener.accept().map_err(|e| {
             QuartzError::new(ErrorClass::ResourceUnavailable, format!("accept: {e}"))
         })?;
         let mut reader = BufReader::new(stream.try_clone().map_err(|e| {
             QuartzError::new(ErrorClass::ResourceUnavailable, e.to_string())
         })?);
-        let mut first_line = String::new();
-        let _ = reader.read_line(&mut first_line);
+        let first_line = read_line_bounded(&mut reader, 8192).unwrap_or_default();
         let mut parts = first_line.split_whitespace();
         let method = parts.next().unwrap_or("");
         let target = parts.next().unwrap_or("");

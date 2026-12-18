@@ -209,6 +209,7 @@ fi
 if [ -f "${ROOTFS_SRC}/boot/installed.efi" ]; then
     cp "${ROOTFS_SRC}/boot/installed.efi" "${MNT}/boot/efi/EFI/BOOT/BOOTX64.EFI"
     cp "${ROOTFS_SRC}/boot/installed.efi" "${MNT}/boot/efi/EFI/QUARTZ/grubx64.efi"
+    cp "${ROOTFS_SRC}/boot/installed.efi" "${MNT}/boot/efi/EFI/BOOT/grubx64.efi"
 elif command -v grub-install >/dev/null 2>&1 || command -v grub2-install >/dev/null 2>&1; then
     grub_bin=$(command -v grub-install || command -v grub2-install)
     if [ -d /sys/firmware/efi ]; then
@@ -219,7 +220,24 @@ elif command -v grub-install >/dev/null 2>&1 || command -v grub2-install >/dev/n
             echo "WARNING: ${grub_bin} failed; verify BIOS bootloader installation." >&2
     fi
 else
-    echo "WARNING: Neither ${ROOTFS_SRC}/boot/installed.efi nor grub-install is available; bootloader binary was not installed." >&2
+    fail "Neither ${ROOTFS_SRC}/boot/installed.efi nor grub-install is available; bootloader binary was not installed."
+fi
+
+if [ -d /sys/firmware/efi ]; then
+    test -s "${MNT}/boot/efi/EFI/BOOT/BOOTX64.EFI" || fail "EFI fallback BOOTX64.EFI missing."
+    test -s "${MNT}/boot/efi/EFI/QUARTZ/grubx64.efi" || fail "EFI Quartz bootloader missing."
+    if command -v efibootmgr >/dev/null 2>&1; then
+        efibootmgr -c -d "${TARGET_DISK}" -p 1 -L Quartz -l '\EFI\QUARTZ\grubx64.efi' >/dev/null 2>&1 ||
+            echo "WARNING: efibootmgr could not create NVRAM entry; EFI fallback remains available." >&2
+        # Put the newly last-created Quartz entry first whenever possible.
+        new_boot=$(efibootmgr 2>/dev/null | awk '/Quartz/{print $1}' | head -n1 | tr -cd '0-9A-Fa-f')
+        if [ -n "$new_boot" ]; then
+            order=$(efibootmgr 2>/dev/null | awk -F'[^0-9A-Fa-f]' '/BootOrder/{for(i=1;i<=NF;i++) if($i~/^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) printf "%s%s",sep,$i,sep=","}')
+            if [ -n "$order" ]; then
+                efibootmgr -o "${new_boot},${order}" >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 fi
 
 sync

@@ -45,26 +45,19 @@ impl VmDomainBackend {
 
 impl DomainBackend for VmDomainBackend {
     fn probe_capabilities(&self) -> QuartzResult<BackendCapabilities> {
-        let vm_ready = Self::kvm_available() && Self::qemu_available();
-        let state = if vm_ready {
-            ControlEnforcement::Enforced
-        } else {
-            ControlEnforcement::Unsupported
-        };
+        // No VM lifecycle or guest attestation is implemented yet. Report the
+        // controls as unsupported rather than inferring enforcement from the
+        // mere presence of /dev/kvm.
         Ok(BackendCapabilities {
             backend_name: "qemu-kvm-vm".into(),
-            namespaces: state,
-            cgroups_v2: if Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
-                ControlEnforcement::Enforced
-            } else {
-                ControlEnforcement::Unsupported
-            },
-            seccomp: state,
+            namespaces: ControlEnforcement::Unsupported,
+            cgroups_v2: ControlEnforcement::Unsupported,
+            seccomp: ControlEnforcement::Unsupported,
             landlock: ControlEnforcement::Unsupported,
-            netns_egress_proxy: state,
-            pidfd: ControlEnforcement::Enforced,
+            netns_egress_proxy: ControlEnforcement::Unsupported,
             rootless: ControlEnforcement::Unsupported,
-            supports_freeze: true,
+            pidfd: ControlEnforcement::Unsupported,
+            supports_freeze: false,
         })
     }
 
@@ -107,21 +100,17 @@ impl DomainBackend for VmDomainBackend {
     }
 
     fn prepare_domain(&self, domain_id: DomainId) -> QuartzResult<CanaryReport> {
-        let caps = self.probe_capabilities()?;
-        let passed = caps.namespaces == ControlEnforcement::Enforced;
+        // No guest is ever booted, so no control can be attested. Fail closed.
         Ok(CanaryReport {
             canary_version: "vm-v1".into(),
             domain_id,
-            host_path_denied: passed,
-            network_loopback_denied: passed,
-            privilege_escalation_denied: passed,
-            readonly_mount_write_denied: passed,
-            passed,
-            details: if passed {
-                "KVM hypervisor boundary available".into()
-            } else {
-                "KVM/QEMU unavailable on host".into()
-            },
+            host_path_denied: false,
+            network_loopback_denied: false,
+            privilege_escalation_denied: false,
+            readonly_mount_write_denied: false,
+            passed: false,
+            details: "VM backend has no guest attestation implementation; refusing to report isolation"
+                .into(),
         })
     }
 

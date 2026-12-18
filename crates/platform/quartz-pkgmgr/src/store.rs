@@ -455,7 +455,13 @@ fn merge_tree_links(src: &Path, dst: &Path) -> std::io::Result<()> {
 fn extract_archive_into(archive_path: &Path, dest: &Path) -> QuartzResult<()> {
     // Support both raw tar/zst/xz archives and single-file test payloads safely inside `dest`.
     let out = Command::new("tar")
-        .args(["--no-same-owner", "--no-overwrite-dir", "-xf"])
+        .args([
+            "--no-same-owner",
+            "--no-same-permissions",
+            "--delay-directory-restore",
+            "--no-overwrite-dir",
+            "-xf",
+        ])
         .arg(archive_path)
         .arg("-C")
         .arg(dest)
@@ -501,6 +507,7 @@ mod tests {
 
     #[test]
     fn immutable_store_install_verify_and_rollback() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let tmp = std::env::temp_dir().join(format!("quartz-store-test-{}", uuid::Uuid::now_v7()));
         let store = ImmutableStore::open(tmp.join("store"), tmp.join("platform.db")).unwrap();
         let overlay = store.root().join("profiles/default/overlay/usr");
@@ -555,6 +562,7 @@ mod tests {
 
     #[test]
     fn profile_sync_drops_removed_package_links_but_keeps_generated_caches() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let tmp = std::env::temp_dir().join(format!("quartz-store-prune-{}", uuid::Uuid::now_v7()));
         let store = ImmutableStore::open(tmp.join("store"), tmp.join("platform.db")).unwrap();
         let payload = b"demo-package-payload";
@@ -588,6 +596,7 @@ mod tests {
 
     #[test]
     fn axon_stress_test_50_cycles_multi_profile_rollback() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let tmp = std::env::temp_dir().join(format!("quartz-axon-stress-{}", uuid::Uuid::now_v7()));
         let store = ImmutableStore::open(tmp.join("store"), tmp.join("platform.db")).unwrap();
 

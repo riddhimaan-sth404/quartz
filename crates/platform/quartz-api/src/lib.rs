@@ -140,6 +140,9 @@ impl PlatformOperation {
                 | Self::ResumeDomain { .. }
                 | Self::DestroyDomain { .. }
                 | Self::ReconcileDomain { .. }
+                | Self::QuarantineDomain { .. }
+                | Self::SnapshotDomain { .. }
+                | Self::RestoreDomain { .. }
         )
     }
 }

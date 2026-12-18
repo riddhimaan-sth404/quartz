@@ -926,7 +926,7 @@ fn linux_domain_enforcement_and_recovery_acceptance() {
     )
     .unwrap();
 
-    let mut rec = RecoveryManager::open(&base.join("snapshots.db")).unwrap();
+    let mut rec = RecoveryManager::open(base.join("snapshots.db")).unwrap();
     let snap = rec
         .capture_snapshot(
             &wks,

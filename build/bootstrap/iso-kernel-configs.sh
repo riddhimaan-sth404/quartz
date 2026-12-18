@@ -36,4 +36,4 @@ iso_guest_configs=(
     TYPEC USB4
 )
 # Additional drivers to fold into the next full kernel rebuild.
-iso_next_kernel_configs=()
+iso_next_kernel_configs=(CFS_BANDWIDTH)

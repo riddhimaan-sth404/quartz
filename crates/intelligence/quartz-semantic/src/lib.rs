@@ -73,22 +73,6 @@ impl SemanticIndex {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn semantic_index_rebuilds_and_updates_incrementally() {
-        let mut files = BTreeMap::new();
-        files.insert("src/main.rs".into(), "pub fn alpha() {}\nfn beta() {}\n".into());
-        let mut idx = SemanticIndex::rebuild_from_sources(&files);
-        assert_eq!(idx.query("alpha").len(), 1);
-        idx.update_file("src/main.rs", "pub fn gamma() {}\n");
-        assert_eq!(idx.query("alpha").len(), 0);
-        assert_eq!(idx.query("gamma").len(), 1);
-    }
-}
-
 fn extract_symbol_name(trimmed: &str) -> Option<String> {
     let prefixes = [
         "pub async fn ",
@@ -120,4 +104,20 @@ fn extract_symbol_name(trimmed: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_index_rebuilds_and_updates_incrementally() {
+        let mut files = BTreeMap::new();
+        files.insert("src/main.rs".into(), "pub fn alpha() {}\nfn beta() {}\n".into());
+        let mut idx = SemanticIndex::rebuild_from_sources(&files);
+        assert_eq!(idx.query("alpha").len(), 1);
+        idx.update_file("src/main.rs", "pub fn gamma() {}\n");
+        assert_eq!(idx.query("alpha").len(), 0);
+        assert_eq!(idx.query("gamma").len(), 1);
+    }
 }

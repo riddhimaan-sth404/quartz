@@ -169,11 +169,45 @@ impl ModelProvider for HttpOpenAiProvider {
     }
 
     fn infer(&self, req: &ModelRequest) -> QuartzResult<ModelResponse> {
+        if !(self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://")) {
+            return Err(QuartzError::new(
+                ErrorClass::InvalidInput,
+                "model endpoint must be an http(s) URL",
+            ));
+        }
         let body = serde_json::json!({
             "model": self.model,
             "max_tokens": req.max_tokens,
             "messages": [{"role": "user", "content": req.prompt}],
         });
+        // Never put secrets or prompt content in argv: /proc/<pid>/cmdline is
+        // readable by other local processes. Use private temp files instead.
+        static REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("quartz-llm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            QuartzError::new(ErrorClass::ResourceUnavailable, format!("llm temp dir: {e}"))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let body_path = dir.join(format!("body-{seq}"));
+        std::fs::write(&body_path, body.to_string()).map_err(|e| {
+            QuartzError::new(ErrorClass::ResourceUnavailable, format!("llm body: {e}"))
+        })?;
+        let header_path = self.api_key.as_ref().map(|key| {
+            let path = dir.join(format!("header-{seq}"));
+            let _ = std::fs::write(&path, format!("Authorization: Bearer {key}\n"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            path
+        });
+
         let mut cmd = std::process::Command::new("curl");
         cmd.args([
             "-fsS",
@@ -181,14 +215,19 @@ impl ModelProvider for HttpOpenAiProvider {
             &self.timeout_secs.to_string(),
             "-H",
             "Content-Type: application/json",
-            "-d",
-            &body.to_string(),
+            "--data-binary",
+            &format!("@{}", body_path.display()),
         ]);
-        if let Some(ref key) = self.api_key {
-            cmd.args(["-H", &format!("Authorization: Bearer {key}")]);
+        if let Some(ref header) = header_path {
+            cmd.args(["-H", &format!("@{}", header.display())]);
         }
-        cmd.arg(&self.endpoint);
-        let out = cmd.output().map_err(|e| {
+        cmd.arg("--url").arg(&self.endpoint);
+        let out = cmd.output();
+        let _ = std::fs::remove_file(&body_path);
+        if let Some(header) = header_path {
+            let _ = std::fs::remove_file(header);
+        }
+        let out = out.map_err(|e| {
             QuartzError::new(ErrorClass::ResourceUnavailable, format!("curl llm invoke: {e}"))
         })?;
         if !out.status.success() {

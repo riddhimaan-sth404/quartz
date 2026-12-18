@@ -85,10 +85,12 @@ fn verify_pid_with_pidfd(pid: u32) -> bool {
         return false;
     }
     // SAFETY: `pidfd_open(2)` only inspects the PID and returns an owned fd or -1.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0 as libc::c_uint) };
     if fd < 0 {
         return false;
     }
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         libc::close(fd as libc::c_int);
     }

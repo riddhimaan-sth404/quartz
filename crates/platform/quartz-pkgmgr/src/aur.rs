@@ -149,7 +149,29 @@ pub fn fetch_aur_snapshot(meta: &AurPackageMeta, dest_root: &Path) -> QuartzResu
             format!("AUR package {} has no snapshot URLPath", meta.name),
         ));
     }
-    let pkg_dir = dest_root.join(&meta.package_base);
+    // Remote metadata is untrusted: never let it choose a path outside the store.
+    if !safe_aur_identifier(&meta.package_base) {
+        return Err(QuartzError::new(
+            ErrorClass::Unauthorized,
+            format!("unsafe AUR package base {:?}", meta.package_base),
+        ));
+    }
+    if !meta.url_path.starts_with('/')
+        || meta.url_path.contains("..")
+        || meta.url_path.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(QuartzError::new(
+            ErrorClass::Unauthorized,
+            format!("unsafe AUR snapshot URL path {:?}", meta.url_path),
+        ));
+    }
+    std::fs::create_dir_all(dest_root).map_err(|e| {
+        QuartzError::new(ErrorClass::ResourceUnavailable, format!("aur root: {e}"))
+    })?;
+    let canonical_root = std::fs::canonicalize(dest_root).map_err(|e| {
+        QuartzError::new(ErrorClass::ResourceUnavailable, format!("aur root: {e}"))
+    })?;
+    let pkg_dir = canonical_root.join(&meta.package_base);
     std::fs::create_dir_all(&pkg_dir).map_err(|e| {
         QuartzError::new(ErrorClass::ResourceUnavailable, format!("aur dir: {e}"))
     })?;
@@ -158,10 +180,15 @@ pub fn fetch_aur_snapshot(meta: &AurPackageMeta, dest_root: &Path) -> QuartzResu
     download_file(&url, &tarball)?;
 
     let out = Command::new("tar")
-        .args(["-xf"])
+        .args([
+            "--no-same-owner",
+            "--no-same-permissions",
+            "--delay-directory-restore",
+            "-xf",
+        ])
         .arg(&tarball)
         .arg("-C")
-        .arg(dest_root)
+        .arg(&canonical_root)
         .output()
         .map_err(|e| QuartzError::new(ErrorClass::ResourceUnavailable, format!("tar: {e}")))?;
     if !out.status.success() {
@@ -173,7 +200,27 @@ pub fn fetch_aur_snapshot(meta: &AurPackageMeta, dest_root: &Path) -> QuartzResu
             ),
         ));
     }
+    let canonical_pkg = std::fs::canonicalize(&pkg_dir).map_err(|e| {
+        QuartzError::new(ErrorClass::ArtifactIntegrityFailed, format!("aur snapshot: {e}"))
+    })?;
+    if !canonical_pkg.starts_with(&canonical_root) {
+        return Err(QuartzError::new(
+            ErrorClass::Unauthorized,
+            "AUR snapshot escaped the source directory",
+        ));
+    }
     Ok(pkg_dir)
+}
+
+/// AUR package/base names are restricted to the character set the AUR itself
+/// permits; anything else is rejected before it reaches a path join.
+fn safe_aur_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '+' | '-'))
 }
 
 fn fetch_text(url: &str) -> QuartzResult<String> {

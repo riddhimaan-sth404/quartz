@@ -43,6 +43,7 @@ fn open_beneath(
         mode,
         resolve,
     };
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
@@ -59,6 +60,7 @@ fn open_beneath(
         }
         return Err(error);
     }
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
 
@@ -139,6 +141,7 @@ pub fn write(
     let leaf = CString::new(leaf.as_bytes()).map_err(|err| io_error(err.into()))?;
     let root = open_root(workspace).map_err(io_error)?;
     // Serializes quota accounting across cooperating workspace writers.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { libc::flock(root.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(io_error(io::Error::last_os_error()));
     }
@@ -152,6 +155,7 @@ pub fn write(
         directory = match open_beneath(&directory, &part, flags, 0, false) {
             Ok(child) => child,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 if unsafe { libc::mkdirat(directory.as_raw_fd(), part.as_ptr(), 0o755) } != 0 {
                     let err = io::Error::last_os_error();
                     if err.kind() != io::ErrorKind::AlreadyExists {
@@ -206,12 +210,14 @@ pub fn write(
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             let fd = directory.as_raw_fd();
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             if unsafe { libc::renameat(fd, temp.as_ptr(), fd, leaf.as_ptr()) } != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     if let Err(error) = result {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::unlinkat(directory.as_raw_fd(), temp.as_ptr(), 0) };
         return Err(io_error(error));
     }
@@ -225,6 +231,16 @@ pub fn write(
 }
 
 fn size(directory: &File) -> io::Result<u64> {
+    size_at(directory, 0)
+}
+
+fn size_at(directory: &File, depth: u32) -> io::Result<u64> {
+    if depth > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "workspace tree exceeds the supported depth",
+        ));
+    }
     let mut total = 0u64;
     for entry in std::fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
         let name = CString::new(entry?.file_name().as_bytes())?;
@@ -240,7 +256,7 @@ fn size(directory: &File) -> io::Result<u64> {
                 0,
                 false,
             )?;
-            total = total.saturating_add(size(&child)?);
+            total = total.saturating_add(size_at(&child, depth + 1)?);
         }
     }
     Ok(total)

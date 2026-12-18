@@ -1,25 +1,36 @@
 [Unit]
-Description=Quartz local platform diagnostics
+Description=Quartz local platform daemon
 After=local-fs.target quartz-t1-policy.service quartz-t2-helper.service
 Wants=quartz-t1-policy.service quartz-t2-helper.service
+# A killed daemon is restarted indefinitely: supervision is part of the base
+# system, and T2 freezes Domains while it is down (see t2 watchdog).
+StartLimitIntervalSec=0
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
 ExecStart=/usr/bin/quartzd
+Slice=quartz.slice
 DynamicUser=yes
+Delegate=yes
+DelegateSubgroup=main
 Environment=QUARTZ_REQUIRE_T2_SOCKET=1
+Environment=QUARTZ_CGROUP_ROOT=/sys/fs/cgroup/quartz.slice/quartzd.service
 RuntimeDirectory=quartz
 RuntimeDirectoryMode=0755
 StateDirectory=quartz-platform
-StateDirectoryMode=0755
-UMask=0022
+StateDirectoryMode=0700
+UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX
-Restart=on-failure
+Restart=always
+RestartSec=1
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target

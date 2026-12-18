@@ -13,16 +13,18 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 target=$(realpath -m "${CARGO_TARGET_DIR:-$HOME/.cache/quartz-target}")
 cargo build --target x86_64-unknown-linux-gnu --target-dir "$target" --release --locked \
-    -p quartz-cli -p quartzd -p quartz-privileged-helpers
+    -p quartz-cli -p quartzd -p quartz-privileged-helpers -p quartz-policy
 bins="$target/x86_64-unknown-linux-gnu/release"
 install -Dm755 "$bins/quartz" "$stage/usr/bin/quartz"
 ln -sf quartz "$stage/usr/bin/axon"
 install -Dm755 "$bins/quartzd" "$stage/usr/bin/quartzd"
 install -Dm755 "$bins/quartz-t2-helper" "$stage/usr/libexec/quartz-t2-helper"
+install -Dm755 "$bins/quartz-t1-policy" "$stage/usr/libexec/quartz-t1-policy"
 install -Dm644 system/service-units/quartzd.service "$stage/usr/lib/systemd/system/quartzd.service"
 install -Dm644 system/service-units/quartz-firstboot.service "$stage/usr/lib/systemd/system/quartz-firstboot.service"
 install -Dm644 system/service-units/quartz-t1-policy.service "$stage/usr/lib/systemd/system/quartz-t1-policy.service"
 install -Dm644 system/service-units/quartz-t2-helper.service "$stage/usr/lib/systemd/system/quartz-t2-helper.service"
+install -Dm644 system/service-units/quartz.slice "$stage/usr/lib/systemd/system/quartz.slice"
 install -Dm644 system/service-units/quartz-immutable-base.service "$stage/usr/lib/systemd/system/quartz-immutable-base.service"
 install -Dm644 system/service-units/quartz-desktop-profile.service "$stage/usr/lib/systemd/system/quartz-desktop-profile.service"
 install -Dm644 system/service-units/quartz-desktop-launch.service "$stage/usr/lib/systemd/system/quartz-desktop-launch.service"
@@ -81,6 +83,7 @@ ln -s /usr/lib/systemd/system/quartzd.service "$stage/etc/systemd/system/multi-u
 ln -s /usr/lib/systemd/system/quartz-firstboot.service "$stage/etc/systemd/system/multi-user.target.wants/"
 ln -s /usr/lib/systemd/system/quartz-t1-policy.service "$stage/etc/systemd/system/multi-user.target.wants/"
 ln -s /usr/lib/systemd/system/quartz-t2-helper.service "$stage/etc/systemd/system/multi-user.target.wants/"
+ln -s /usr/lib/systemd/system/quartz.slice "$stage/etc/systemd/system/multi-user.target.wants/"
 ln -s /usr/lib/systemd/system/quartz-immutable-base.service "$stage/etc/systemd/system/multi-user.target.wants/"
 ln -s /usr/lib/systemd/system/quartz-desktop-profile.service "$stage/etc/systemd/system/sysinit.target.wants/"
 (

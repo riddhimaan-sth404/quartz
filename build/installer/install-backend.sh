@@ -844,6 +844,8 @@ if [ -d /sys/firmware/efi ]; then
         fi
         printf '%s\n' "$grub_cfg_body" >"$efi_dir/grub.cfg"
     done
+    test -s "$target/boot/efi/EFI/BOOT/BOOTX64.EFI" || fail "EFI fallback BOOTX64.EFI was not installed."
+    test -s "$target/boot/efi/EFI/QUARTZ/grubx64.efi" || fail "EFI Quartz grubx64.efi was not installed."
     if command -v python3 >/dev/null 2>&1 && [ -d /sys/firmware/efi/efivars ]; then
         esp_partuuid=$(/sbin/blkid -c /dev/null -s PARTUUID -o value "$esp" 2>/dev/null || :)
         if [ -n "$esp_partuuid" ]; then
@@ -904,6 +906,17 @@ entries = [struct.unpack("<H", existing[i:i+2])[0] for i in range(0, len(existin
 new_order = [slot] + [e for e in entries if e != slot]
 write_efivar("BootOrder", b"".join(struct.pack("<H", e) for e in new_order))
 UEFI_BOOT
+        fi
+        # efibootmgr is the authoritative, portable priority mechanism.
+        if command -v efibootmgr >/dev/null 2>&1; then
+            efibootmgr -c -d "$target_disk" -p 1 -L Quartz -l '\EFI\QUARTZ\grubx64.efi' >/dev/null 2>&1 ||
+                efibootmgr -c -d "$target_disk" -p 1 -L Quartz -l '\EFI\BOOT\BOOTX64.EFI' >/dev/null 2>&1 ||
+                fail "Could not create a verified Quartz EFI boot entry."
+            new_boot=$(efibootmgr 2>/dev/null | awk '/Quartz/{print $1}' | head -n1 | tr -cd '0-9A-Fa-f')
+            [ -n "$new_boot" ] || fail "EFI boot entry was created but could not be re-read."
+            existing=$(efibootmgr 2>/dev/null | sed -n 's/^BootOrder: //p' | tr -d '[:space:]')
+            efibootmgr -o "$new_boot${existing:+,$existing}" >/dev/null 2>&1 ||
+                fail "Could not set Quartz as the first EFI boot priority."
         fi
     fi
 else

@@ -227,6 +227,44 @@ impl TufClientState {
         }
         self.verify_update(root, timestamp, snapshot, targets, now)
     }
+
+    /// Verify a bundle whose metadata keys and signatures arrive as hex strings
+    /// (the update-JSON form). Only keys already pinned in this state count, and
+    /// each key is counted at most once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_bundle_with_pinned_hex(
+        &mut self,
+        root: &TufRoot,
+        timestamp: &TufTimestamp,
+        snapshot: &TufSnapshot,
+        targets: &TufTargets,
+        verifying_keys_hex: &[String],
+        signatures_hex: &[String],
+        now: DateTime<Utc>,
+    ) -> QuartzResult<()> {
+        let mut keys = Vec::with_capacity(verifying_keys_hex.len());
+        for key_hex in verifying_keys_hex {
+            let raw = hex::decode(key_hex.trim()).map_err(|_| {
+                QuartzError::new(ErrorClass::InvalidInput, "invalid TUF verifying key hex")
+            })?;
+            let arr: [u8; 32] = raw.try_into().map_err(|_| {
+                QuartzError::new(ErrorClass::InvalidInput, "TUF verifying key must be 32 bytes")
+            })?;
+            keys.push(VerifyingKey::from_bytes(&arr).map_err(|_| {
+                QuartzError::new(ErrorClass::InvalidInput, "invalid TUF Ed25519 verifying key")
+            })?);
+        }
+        self.verify_signed_metadata_pinned(
+            root,
+            timestamp,
+            snapshot,
+            targets,
+            &keys,
+            signatures_hex,
+            KeyProtection::Software,
+            now,
+        )
+    }
 }
 
 #[cfg(test)]

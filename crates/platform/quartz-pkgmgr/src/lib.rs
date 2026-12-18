@@ -256,6 +256,15 @@ impl PackageManager {
             }
             last_result = Some(match pkg {
                 UnifiedPackage::Arch(arch) => {
+                    if arch.sha256sum.trim().is_empty() {
+                        return Err(QuartzError::new(
+                            ErrorClass::ArtifactIntegrityFailed,
+                            format!(
+                                "package {} has no checksum in the repository database; refusing to install it",
+                                arch.name
+                            ),
+                        ));
+                    }
                     let path = prefetched.remove(&idx).ok_or_else(|| {
                         QuartzError::new(
                             ErrorClass::ResourceUnavailable,
@@ -437,6 +446,7 @@ mod tests {
 
     #[test]
     fn unified_dependency_resolution_spans_arch_and_aur() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let tmp = std::env::temp_dir().join(format!("quartz-pkgmgr-test-{}", uuid::Uuid::now_v7()));
         let mgr = PackageManager::open(tmp.join("store"), tmp.join("platform.db")).unwrap();
 

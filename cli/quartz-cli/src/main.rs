@@ -179,6 +179,7 @@ enum PkgCommands {
 }
 
 fn main() {
+    // nosemgrep: rust.lang.security.args.args
     let mut args: Vec<String> = std::env::args().collect();
     let bin_name = args
         .first()

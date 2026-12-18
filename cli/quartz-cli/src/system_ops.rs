@@ -43,6 +43,12 @@ pub struct TufUpdateBundle {
     pub timestamp: TufTimestamp,
     pub snapshot: TufSnapshot,
     pub targets: TufTargets,
+    /// Hex-encoded Ed25519 public keys that produced `signatures_hex`.
+    #[serde(default)]
+    pub metadata_keys: Vec<String>,
+    /// Hex-encoded Ed25519 signatures over the canonical metadata tuple.
+    #[serde(default)]
+    pub signatures_hex: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +138,7 @@ pub fn handle_system_command(cmd: SystemCommands, json: bool) {
 }
 
 pub fn verify_tuf_bundle_file(path: &Path, now: DateTime<Utc>) -> QuartzResult<TufUpdateBundle> {
+    let pinned = read_pinned_tuf_root_keys()?;
     let raw = fs::read_to_string(path).map_err(|e| {
         QuartzError::new(
             ErrorClass::ArtifactIntegrityFailed,
@@ -144,21 +151,65 @@ pub fn verify_tuf_bundle_file(path: &Path, now: DateTime<Utc>) -> QuartzResult<T
             format!("invalid TUF bundle JSON: {e}"),
         )
     })?;
-    if bundle.pinned_root_keys.is_empty() {
+    verify_tuf_bundle_with_pinned(&bundle, &pinned, now)?;
+    Ok(bundle)
+}
+
+/// Verify a TUF bundle against a caller-supplied, trusted root-key set. Keys
+/// claimed by the bundle itself are never trusted.
+pub fn verify_tuf_bundle_with_pinned(
+    bundle: &TufUpdateBundle,
+    pinned_root_keys: &[String],
+    now: DateTime<Utc>,
+) -> QuartzResult<()> {
+    if pinned_root_keys.is_empty() {
         return Err(QuartzError::new(
             ErrorClass::Unauthorized,
-            "TUF update bundle has no pinned root keys",
+            "no pinned TUF root keys configured",
         ));
     }
-    let mut state = TufClientState::with_pinned_root(bundle.pinned_root_keys.clone(), false);
-    state.verify_update(
+    if bundle.metadata_keys.len() != bundle.signatures_hex.len() {
+        return Err(QuartzError::new(
+            ErrorClass::ArtifactIntegrityFailed,
+            "TUF bundle metadata keys and signatures do not match",
+        ));
+    }
+    let mut state = TufClientState::with_pinned_root(pinned_root_keys.to_vec(), false);
+    state.verify_bundle_with_pinned_hex(
         &bundle.root,
         &bundle.timestamp,
         &bundle.snapshot,
         &bundle.targets,
+        &bundle.metadata_keys,
+        &bundle.signatures_hex,
         now,
-    )?;
-    Ok(bundle)
+    )
+}
+
+/// Root keys are trusted configuration, not update content. They are read from
+/// a root-owned file (or an explicit test override) and never from the bundle.
+fn read_pinned_tuf_root_keys() -> QuartzResult<Vec<String>> {
+    let path = std::env::var_os("QUARTZ_TUF_ROOT_KEYS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/etc/quartz/tuf-root.keys"));
+    let text = fs::read_to_string(&path).map_err(|e| {
+        QuartzError::new(
+            ErrorClass::Unauthorized,
+            format!("cannot read pinned TUF root keys at {}: {e}", path.display()),
+        )
+    })?;
+    let keys: Vec<String> = text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if keys.is_empty() {
+        return Err(QuartzError::new(
+            ErrorClass::Unauthorized,
+            format!("no pinned TUF root keys in {}", path.display()),
+        ));
+    }
+    Ok(keys)
 }
 
 fn parse_os_release() -> (String, String) {
@@ -393,12 +444,8 @@ mod tests {
     }
 
     #[test]
-    fn tuf_bundle_verification_rejects_expired_and_accepts_valid() {
+    fn tuf_bundle_verification_requires_trusted_pins_and_rejects_expiry() {
         let now = Utc::now();
-        let dir = std::env::temp_dir().join("quartz-tuf-cli-test");
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("tuf-bundle.json");
-
         let valid = TufUpdateBundle {
             pinned_root_keys: vec!["aa".repeat(32)],
             root: TufRoot {
@@ -424,13 +471,25 @@ mod tests {
                 artifacts: BTreeMap::new(),
                 expires_at: now + Duration::days(7),
             },
+            metadata_keys: Vec::new(),
+            signatures_hex: Vec::new(),
         };
-        fs::write(&path, serde_json::to_string(&valid).unwrap()).unwrap();
-        assert!(verify_tuf_bundle_file(&path, now).is_ok());
+        // Keys claimed by the bundle are not trusted: with no external pin the
+        // bundle must be rejected even though it looks internally consistent.
+        assert!(verify_tuf_bundle_with_pinned(&valid, &[], now).is_err());
+        // A pinned key with no matching signature cannot satisfy the threshold.
+        assert!(
+            verify_tuf_bundle_with_pinned(&valid, &valid.pinned_root_keys, now).is_err()
+        );
 
-        let mut expired = valid;
-        expired.timestamp.expires_at = now - Duration::seconds(5);
-        fs::write(&path, serde_json::to_string(&expired).unwrap()).unwrap();
-        assert!(verify_tuf_bundle_file(&path, now).is_err());
+        // Expiry is still enforced by the underlying verifier.
+        let mut state = TufClientState::default();
+        let mut expired = valid.timestamp.clone();
+        expired.expires_at = now - Duration::seconds(5);
+        assert!(
+            state
+                .verify_update(&valid.root, &expired, &valid.snapshot, &valid.targets, now)
+                .is_err()
+        );
     }
 }

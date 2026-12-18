@@ -25,6 +25,9 @@ bios_modules=${QUARTZ_GRUB_BIOS_DIR:-/usr/lib/grub/i386-pc}
 [[ -f $efi_modules/modinfo.sh ]] || die "Missing x86_64-efi GRUB modules ($efi_modules)."
 [[ -f $bios_modules/modinfo.sh ]] || die "Missing i386-pc GRUB modules ($bios_modules)."
 
+if [[ ${QUARTZ_SKIP_ROOTFS_BUILD:-0} != 1 ]]; then
+    bash "$repo/build/images/build-rootfs.sh" "$root"
+fi
 unshare --mount --propagation private bash "$repo/build/images/prepare-gnome.sh" "$root"
 source "$repo/build/bootstrap/iso-kernel-configs.sh"
 kernel="vmlinuz-$iso_kernel_version-quartz"
@@ -324,9 +327,51 @@ mkdir -- "$out"
 grub2-mkrescue -o "$out/quartz.iso.partial" -volid QUARTZ_ISO -appid QUARTZ_ISO -publisher "Quartz Project" -preparer "Quartz Build System" "$iso"
 if [[ $secure_boot_ready == 1 ]]; then
     cat >"$stage/live-grub.cfg" <<'LIVEGRUB'
-search --no-floppy --set=root --file /boot/grub/grub.cfg
-set prefix=($root)/boot/grub
-configfile ($root)/boot/grub/grub.cfg
+# Dynamic EFI live-ISO boot: probe likely CD devices first, then disks and
+# USB devices.  Device numbering differs by firmware, so no one hard-coded
+# device is sufficient.  This is intentionally simple GRUB 2.12 syntax.
+if [ -f (cd0)/boot/grub/grub.cfg ]; then
+    set root=(cd0)
+    set prefix=(cd0)/boot/grub
+    configfile (cd0)/boot/grub/grub.cfg
+elif [ -f (cd1)/boot/grub/grub.cfg ]; then
+    set root=(cd1)
+    set prefix=(cd1)/boot/grub
+    configfile (cd1)/boot/grub/grub.cfg
+elif [ -f (cd2)/boot/grub/grub.cfg ]; then
+    set root=(cd2)
+    set prefix=(cd2)/boot/grub
+    configfile (cd2)/boot/grub/grub.cfg
+elif [ -f (cd3)/boot/grub/grub.cfg ]; then
+    set root=(cd3)
+    set prefix=(cd3)/boot/grub
+    configfile (cd3)/boot/grub/grub.cfg
+elif [ -f (usb0)/boot/grub/grub.cfg ]; then
+    set root=(usb0)
+    set prefix=(usb0)/boot/grub
+    configfile (usb0)/boot/grub/grub.cfg
+elif [ -f (hd0)/boot/grub/grub.cfg ]; then
+    set root=(hd0)
+    set prefix=(hd0)/boot/grub
+    configfile (hd0)/boot/grub/grub.cfg
+elif [ -f (hd1)/boot/grub/grub.cfg ]; then
+    set root=(hd1)
+    set prefix=(hd1)/boot/grub
+    configfile (hd1)/boot/grub/grub.cfg
+elif [ -f (hd2)/boot/grub/grub.cfg ]; then
+    set root=(hd2)
+    set prefix=(hd2)/boot/grub
+    configfile (hd2)/boot/grub/grub.cfg
+else
+    insmod search
+    insmod search_fs_file
+    search --no-floppy --set=quartz_root --file /boot/grub/grub.cfg
+    if [ -n "$quartz_root" ]; then
+        set root=($quartz_root)
+        set prefix=($quartz_root)/boot/grub
+        configfile ($quartz_root)/boot/grub/grub.cfg
+    fi
+fi
 LIVEGRUB
     grub2-mkstandalone -d "$efi_modules" -O x86_64-efi -o "$stage/live-grubx64.efi" \
         --locales='' --fonts='' --install-modules="${avail_efi_mods# }" \
