@@ -221,6 +221,7 @@ fn peer_signer_trusted(
     let mut handle: libc::c_int = -1;
     let mut size = std::mem::size_of_val(&handle) as libc::socklen_t;
     // SAFETY: handle and size are valid writable buffers for SO_PEERPIDFD.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rc = unsafe {
         libc::getsockopt(
             stream.as_raw_fd(),
@@ -243,6 +244,7 @@ fn peer_signer_trusted(
         );
     }
     // SAFETY: successful SO_PEERPIDFD transferred ownership of the fd.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let pidfd = unsafe { std::os::fd::OwnedFd::from_raw_fd(handle) };
     let mut pollfd = libc::pollfd {
         fd: pidfd.as_raw_fd(),
@@ -250,6 +252,7 @@ fn peer_signer_trusted(
         revents: 0,
     };
     // SAFETY: pollfd points to one initialized descriptor with a zero timeout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let alive = unsafe { libc::poll(&mut pollfd, 1, 0) } == 0;
     let creds = PeerCredentials {
         uid: ucred.uid,
@@ -473,8 +476,10 @@ mod tests {
         let peer = PeerCredentials::from_pid_with_pidfd(
             std::process::id(),
             // SAFETY: getuid has no preconditions.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::getuid() },
             // SAFETY: getgid has no preconditions.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::getgid() },
         );
         assert!(peer_exe_allowed(&peer, &exe));

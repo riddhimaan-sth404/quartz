@@ -21,6 +21,12 @@ fn quartz_domain_isolation_probe() {
         std::env::var("QUARTZ_BENCH_PROBE").unwrap_or_else(|_| "/tmp/quartz-bench-probe.sh".into());
     let out = std::env::var("QUARTZ_BENCH_OUT")
         .unwrap_or_else(|_| "/tmp/quartz-bench-quartz.out".into());
+    if !std::path::Path::new(&probe).exists() {
+        // The harness copies the probe into place before invoking this test.
+        // Plain `cargo test --workspace` must not fail just because it is absent.
+        eprintln!("benchmark probe {probe} not found; skipping the Quartz benchmark leg");
+        return;
+    }
     let _ = std::fs::remove_file(&out);
 
     let backend = LinuxDomainBackend::new();

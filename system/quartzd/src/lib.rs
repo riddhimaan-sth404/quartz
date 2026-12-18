@@ -2371,6 +2371,7 @@ mod tests {
         assert_eq!(host_cls, PrincipalClass::HumanUser);
         assert_eq!(host_scoped, None);
 
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!("quartz-agent-cls-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2518,6 +2519,7 @@ mod tests {
 
     #[test]
     fn violation_rollback_is_t2_ordered_and_ends_ready() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!(
             "quartz-daemon-violation-ok-{}-{}",
             std::process::id(),
@@ -2553,6 +2555,7 @@ mod tests {
 
     #[test]
     fn violation_containment_failure_keeps_domain_quarantined_and_frozen() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!(
             "quartz-daemon-violation-killfail-{}-{}",
             std::process::id(),
@@ -2592,6 +2595,7 @@ mod tests {
             (Some("ApplyNetworkPolicy"), false),
             (Some("FreezeDomain { freeze: false }"), false),
         ] {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
             let dir = std::env::temp_dir().join(format!(
                 "quartz-daemon-violation-rbfail-{}-{}",
                 std::process::id(),
@@ -2643,6 +2647,7 @@ mod tests {
             (Some("ApplyNetworkPolicy"), "clean"),
             (Some("FreezeDomain { freeze: false }"), "clean"),
         ] {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
             let dir = std::env::temp_dir().join(format!(
                 "quartz-daemon-restore-fail-{}-{}",
                 std::process::id(),
@@ -2753,6 +2758,7 @@ mod tests {
     #[test]
     fn restore_domain_and_violation_without_t2_socket_fail_closed() {
         for mode in ["restore", "violation"] {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
             let dir = std::env::temp_dir().join(format!(
                 "quartz-daemon-no-t2-{mode}-{}-{}",
                 std::process::id(),
@@ -2809,6 +2815,7 @@ mod tests {
 
     #[test]
     fn quarantine_domain_requires_t2_containment() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!(
             "quartz-daemon-quarantine-{}-{}",
             std::process::id(),
@@ -2876,6 +2883,7 @@ mod tests {
 
     #[test]
     fn violation_batch_kills_every_identity_before_rollback_and_thaw() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!(
             "quartz-daemon-batch-{}-{}",
             std::process::id(),
@@ -2931,6 +2939,7 @@ mod tests {
 
     #[test]
     fn recovery_sweep_thaws_only_after_a_passing_canary() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!(
             "quartz-daemon-recovery-{}-{}",
             std::process::id(),

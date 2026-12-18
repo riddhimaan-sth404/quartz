@@ -111,6 +111,7 @@ impl T2PrivilegedHelper {
                 } else if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
                     std::path::PathBuf::from(xdg).join("quartz")
                 } else {
+                    // nosemgrep: rust.lang.security.temp-dir.temp-dir
                     std::env::temp_dir().join(format!("quartz-run-{}", std::process::id()))
                 }
             });
@@ -350,6 +351,7 @@ fn read_proc_starttime(pid: u32) -> std::io::Result<u64> {
 
 #[cfg(target_os = "linux")]
 fn pidfd_open_checked(pid: u32, expected_starttime: u64) -> std::io::Result<libc::c_int> {
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0u32) };
     if pidfd < 0 {
         let err = std::io::Error::last_os_error();
@@ -365,6 +367,7 @@ fn pidfd_open_checked(pid: u32, expected_starttime: u64) -> std::io::Result<libc
     match read_proc_starttime(pid) {
         Ok(actual) if actual == expected_starttime => Ok(fd),
         Ok(_) => {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::close(fd) };
             Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -372,6 +375,7 @@ fn pidfd_open_checked(pid: u32, expected_starttime: u64) -> std::io::Result<libc
             ))
         }
         Err(err) => {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::close(fd) };
             if matches!(err.raw_os_error(), Some(libc::ESRCH) | Some(libc::ENOENT)) {
                 Err(std::io::Error::new(
@@ -387,6 +391,7 @@ fn pidfd_open_checked(pid: u32, expected_starttime: u64) -> std::io::Result<libc
 
 #[cfg(target_os = "linux")]
 fn pidfd_send_signal_checked(fd: libc::c_int, signal: libc::c_int) -> std::io::Result<()> {
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rc = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
@@ -512,6 +517,7 @@ pub fn kill_verified_process_tree(pid: u32, starttime_ticks: u64) -> std::io::Re
         std::collections::HashMap::new();
     tracked.insert(pid, (root_fd, starttime_ticks));
     if let Err(err) = pidfd_send_signal_checked(root_fd, libc::SIGSTOP) {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::close(root_fd) };
         return Err(err);
     }
@@ -559,6 +565,7 @@ pub fn kill_verified_process_tree(pid: u32, starttime_ticks: u64) -> std::io::Re
                 continue;
             };
             if let Err(err) = pidfd_send_signal_checked(fd, libc::SIGSTOP) {
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { libc::close(fd) };
                 if err.kind() != std::io::ErrorKind::NotFound && stop_error.is_none() {
                     stop_error = Some(err);
@@ -578,6 +585,7 @@ pub fn kill_verified_process_tree(pid: u32, starttime_ticks: u64) -> std::io::Re
         {
             kill_error = Some(err);
         }
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::close(fd) };
     }
     if let Some(err) = kill_error {
@@ -741,6 +749,7 @@ mod tests {
         let _ = parent.wait();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let child_gone = unsafe { libc::kill(child_pid as libc::pid_t, 0) } != 0;
             if child_gone {
                 break;

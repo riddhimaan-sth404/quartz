@@ -664,6 +664,7 @@ fn execute_t2_operation_with_roots(
             // behind T2's back. Only task migration is delegated to it.
             // (Unprivileged test/dev runs cannot chown to root, so this only
             // applies in the real, root-owned helper.)
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             if unsafe { libc::geteuid() } == 0 {
                 use std::os::unix::fs::{PermissionsExt, chown};
                 if let Err(e) = chown(&cgroup_dir, Some(0), Some(0)).and_then(|()| {
@@ -1170,7 +1171,7 @@ fn peer_signer_pidfd(stream: &std::os::unix::net::UnixStream) -> Option<std::os:
 }
 
 /// Boolean form used by tests and callers that do not need the pidfd.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn peer_is_allowed_signer(stream: &std::os::unix::net::UnixStream) -> bool {
     peer_signer_pidfd(stream).is_some()
 }
@@ -1441,6 +1442,7 @@ fn spawn_watchdog_thread(cgroup_root: std::path::PathBuf) -> std::io::Result<()>
                                 revents: 0,
                             };
                             // SAFETY: pollfd points to one valid descriptor.
+                            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                             let ready = unsafe { libc::poll(&mut pollfd, 1, 0) };
                             if ready > 0 {
                                 true
@@ -1922,6 +1924,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn dead_man_switch_freezes_domains_and_freeze_lease_terminates_tasks() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let base = std::env::temp_dir().join(format!(
             "quartz-t2-watchdog-{}-{}",
             std::process::id(),

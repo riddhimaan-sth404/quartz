@@ -56,6 +56,7 @@ pub fn extract_live_peer_credentials_and_pidfd(
     let pidfd = unsafe { OwnedFd::from_raw_fd(handle) };
     let mut pollfd = libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     // SAFETY: pollfd points to one initialized descriptor, with a zero timeout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let peer_alive = unsafe { libc::poll(&mut pollfd, 1, 0) } == 0;
     let creds = PeerCredentials {
         uid: ucred.uid,

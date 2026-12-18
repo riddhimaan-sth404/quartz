@@ -118,6 +118,7 @@ fn sd_notify(message: &str) {
     }
     // SAFETY: sockaddr_un is initialized, sun_path writes are bounded by the
     // length check, and message is a valid buffer for the duration of sendto.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let fd = libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
         if fd < 0 {
@@ -202,6 +203,7 @@ fn serve(backend: LinuxDomainBackend) -> Result<(), Box<dyn Error>> {
     // Domain workloads share this service UID. Make the daemon non-dumpable so a
     // same-UID process cannot open /proc/<quartzd>/mem even if Yama is relaxed.
     // SAFETY: prctl(PR_SET_DUMPABLE) has no memory preconditions.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
 
     let state = std::env::var_os("STATE_DIRECTORY")

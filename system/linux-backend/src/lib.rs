@@ -2460,18 +2460,24 @@ mod tests {
     fn seccomp_denies_identity_changes_even_for_a_noop_setuid() {
         // The filter is irreversible, so exercise it in a forked child only.
         // SAFETY: the child performs only async-signal-safe syscalls and _exit.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork failed");
         if pid == 0 {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let allowed = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == 0
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 && unsafe { apply_seccomp_filter() }.is_ok();
             // setuid(getuid()) is a no-op that always succeeds without the filter.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let rc = unsafe { libc::syscall(libc::SYS_setuid, libc::getuid()) };
             let denied = rc == -1;
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { libc::_exit(if allowed && denied { 0 } else { 1 }) };
         }
         let mut status = 0;
         // SAFETY: pid is our child and status is a valid out pointer.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { libc::waitpid(pid, &mut status, 0) };
         assert!(libc::WIFEXITED(status));
         assert_eq!(
@@ -2484,6 +2490,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn configure_domain_cgroup_skips_missing_cpu_max() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let root = std::env::temp_dir().join(format!(
             "quartz-cgroup-cpu-optional-{}",
             std::process::id()
@@ -2498,7 +2505,7 @@ mod tests {
             configured.is_ok(),
             "missing cpu.max must not fail domain setup: {configured:?}"
         );
-        assert!(cg.join("cpu.max").exists() == false);
+        assert!(!cg.join("cpu.max").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

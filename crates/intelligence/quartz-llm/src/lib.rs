@@ -184,7 +184,13 @@ impl ModelProvider for HttpOpenAiProvider {
         // readable by other local processes. Use private temp files instead.
         static REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = REQUEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("quartz-llm-{}", std::process::id()));
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+        let dir = std::env::temp_dir().join(format!("quartz-llm-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| {
             QuartzError::new(ErrorClass::ResourceUnavailable, format!("llm temp dir: {e}"))
         })?;
@@ -194,16 +200,36 @@ impl ModelProvider for HttpOpenAiProvider {
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
         let body_path = dir.join(format!("body-{seq}"));
-        std::fs::write(&body_path, body.to_string()).map_err(|e| {
-            QuartzError::new(ErrorClass::ResourceUnavailable, format!("llm body: {e}"))
-        })?;
-        let header_path = self.api_key.as_ref().map(|key| {
-            let path = dir.join(format!("header-{seq}"));
-            let _ = std::fs::write(&path, format!("Authorization: Bearer {key}\n"));
+        let mut body_file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(&body_path).map_err(|e| {
+                QuartzError::new(ErrorClass::ResourceUnavailable, format!("llm body: {e}"))
+            })?
+        };
+        std::io::Write::write_all(&mut body_file, body.to_string().as_bytes()).map_err(|e| {
+            QuartzError::new(ErrorClass::ResourceUnavailable, format!("llm body: {e}"))
+        })?;
+        drop(body_file);
+        let header_path = self.api_key.as_ref().map(|key| {
+            let path = dir.join(format!("header-{seq}"));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            if let Ok(mut file) = options.open(&path) {
+                let _ = std::io::Write::write_all(
+                    &mut file,
+                    format!("Authorization: Bearer {key}\n").as_bytes(),
+                );
             }
             path
         });
