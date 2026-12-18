@@ -4,6 +4,12 @@
 
 Quartz pairs an Arch-based immutable Linux distribution with a Rust platform that gives every agent workload a real security boundary: isolated Domains, typed privileged operations, attested isolation, snapshot rollback, and a tamper-evident audit trail.
 
+Install the platform daemon on any systemd Linux host:
+
+```sh
+curl -fsSL https://riddhimaan-sth404.github.io/quartz/install.sh | bash
+```
+
 ![Quartz Security Center](docs/screenshots/06-security-center-overview.png)
 
 ## Key features
