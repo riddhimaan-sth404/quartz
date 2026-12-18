@@ -1,0 +1,4 @@
+# Probe image for the isolation benchmark: Fedora base plus python3 so the
+# syscall probes are identical across the container and Kubernetes legs.
+FROM fedora:43
+RUN dnf -q install -y python3 && dnf clean all

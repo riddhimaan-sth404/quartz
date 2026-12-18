@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: quartz-bench
+spec:
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 1000
+  containers:
+    - name: probe
+      image: localhost/quartz-bench:latest
+      imagePullPolicy: Never
+      command: ["sh", "/probe.sh"]
+      securityContext:
+        # A deliberately hardened pod: the strongest thing a normal
+        # Kubernetes deployment gets without extra policy engines.
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        seccompProfile:
+          type: RuntimeDefault
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: probe
+          mountPath: /probe.sh
+          subPath: probe.sh
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: probe
+      configMap:
+        name: bench-probe
+    - name: tmp
+      emptyDir: {}
