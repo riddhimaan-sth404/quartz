@@ -136,6 +136,6 @@ Requires Linux and Rust 1.98+ (`rust-toolchain.toml`).
 
 ## Status
 
-Early (v0.1.0-beta.0). The three-tier separation, Domain lifecycle, attested sandbox, recovery and audit are implemented and tested. Per-Domain UID isolation, the authenticated egress proxy and off-host audit anchoring are roadmap items, and host root is never assumed to be containable.
+Early (v0.5.0-beta). The three-tier separation, Domain lifecycle, attested sandbox, recovery and audit are implemented and tested. Per-Domain UID isolation, the authenticated egress proxy and off-host audit anchoring are roadmap items, and host root is never assumed to be containable.
 
 License: Apache-2.0.

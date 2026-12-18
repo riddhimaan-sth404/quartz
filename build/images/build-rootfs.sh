@@ -109,7 +109,7 @@ cat >/usr/lib/os-release <<'IDENTITY'
 NAME="Quartz"
 ID=quartz
 ID_LIKE=arch
-VERSION_ID="0.1.0-alpha.0"
+VERSION_ID="0.5.0-beta"
 PRETTY_NAME="Quartz (Arch immutable build)"
 IDENTITY
 ln -sfn ../usr/lib/os-release /etc/os-release

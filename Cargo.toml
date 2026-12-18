@@ -70,7 +70,7 @@ members = [
 exclude = ["build/quartz-installer"]
 
 [workspace.package]
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/riddhimaan-sth404/quartz"

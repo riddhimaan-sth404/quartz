@@ -402,7 +402,7 @@ LIVEGRUB
         -append_partition 2 0xef "$stage/efi.img" >/dev/null 2>&1
     mv "$out/quartz.iso.sb" "$out/quartz.iso.partial"
 fi
-iso_version=${QUARTZ_VERSION:-0.1.0}
+iso_version=${QUARTZ_VERSION:-0.5.0-beta}
 iso_type=${QUARTZ_RELEASE_TYPE:-beta}
 iso_date=${QUARTZ_BUILD_DATE:-$(date +%Y%m%d)}
 iso_arch=${QUARTZ_ARCH:-$(uname -m)}

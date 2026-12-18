@@ -45,7 +45,7 @@ sudo pacstrap -C /tmp/quartz-pacman.conf -G -M "$root" \
 
 sudo tee "$root/etc/os-release" >/dev/null <<'EOF'
 NAME="Quartz"
-PRETTY_NAME="Quartz 0.1.0-alpha.0"
+PRETTY_NAME="Quartz 0.5.0-beta"
 ID=quartz
 ID_LIKE=arch
 BUILD_ID=arch-snapshot

@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-api"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "libc",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-architecture"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-policy",
  "quartz-resource",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-artifact"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-audit"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-backend"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-resource",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-capabilities"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-policy",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-cli"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "clap",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-compiler"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-architecture",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-context"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-core"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "hex",
  "quartz-types",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-counterfactual"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-critique"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "serde",
  "uuid",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-desktop"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-core",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-domain"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-backend",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-evaluation"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-evidence"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-evolution"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-architecture",
  "quartz-types",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-experiment"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-evaluation",
  "quartz-types",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-generation"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-core",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-harness"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-llm",
  "quartz-types",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-identity"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "libc",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-invariant-tests"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-kernel"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-audit",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-linux-backend"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "libc",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-llm"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-types",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-memory"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-types",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-org"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-policy",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-package"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-artifact",
  "quartz-core",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-pkgmgr"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "hex",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-policy"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-privileged-helpers"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-recovery"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-core",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-release"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-reputation"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -1145,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-resource"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-types",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-secret"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "hex",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-semantic"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-spawn"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-core",
  "quartz-policy",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-state"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-core",
  "quartz-types",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-store"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-audit",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-tools"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-core",
  "quartz-identity",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-transaction"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-types",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-transport"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "quartz-types",
@@ -1243,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-types"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "serde",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-verification"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-types",
  "serde",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-web"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "quartz-backend",
  "quartz-types",
@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "quartz-workspace"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "libc",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "quartzd"
-version = "0.1.0-beta.0"
+version = "0.5.0-beta"
 dependencies = [
  "chrono",
  "libc",

@@ -29,7 +29,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 APP_ID = "org.quartz.SecurityCenter"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.5.0-beta"
 QUARTZ_BIN = os.environ.get("QUARTZ_BIN", "/usr/bin/quartz")
 AUTO_REFRESH_SECONDS = 15
 STALE_AFTER_SECONDS = 12
