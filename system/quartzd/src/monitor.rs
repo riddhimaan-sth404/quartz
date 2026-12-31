@@ -1261,6 +1261,7 @@ mod tests {
 
     #[test]
     fn fork_edge_keeps_taint_when_child_reparents_to_pid1() {
+        // nosemgrep: rust.lang.security.temp-dir.temp-dir
         let dir = std::env::temp_dir().join(format!(
             "quartz-monitor-fork-edge-{}-{}",
             std::process::id(),

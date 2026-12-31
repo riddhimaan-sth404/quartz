@@ -2602,9 +2602,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn configure_domain_cgroup_skips_missing_cpu_max() {
-        // nosemgrep: rust.lang.security.temp-dir.temp-dir
-        let root =
-            std::env::temp_dir().join(format!("quartz-cgroup-cpu-optional-{}", std::process::id()));
+        let root = {
+            // nosemgrep: rust.lang.security.temp-dir.temp-dir
+            std::env::temp_dir().join(format!("quartz-cgroup-cpu-optional-{}", std::process::id()))
+        };
         let _ = std::fs::remove_dir_all(&root);
         let id = DomainId::new();
         let cg = root.join(format!("domain-{id}"));

@@ -260,9 +260,10 @@ mod linux {
 
         pub fn search(&self, query: &str) -> QuartzResult<Vec<ArchPackageMeta>> {
             let c_q = CString::new(query).map_err(|_| bad_cstr())?;
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let needles =
-                unsafe { (self.vt.list_add)(ptr::null_mut(), c_q.as_ptr() as *mut c_void) };
+            let needles = {
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                unsafe { (self.vt.list_add)(ptr::null_mut(), c_q.as_ptr() as *mut c_void) }
+            };
             let mut results = Vec::new();
             for (repo, db) in &self.dbs {
                 let mut ret: *mut AlpmList = ptr::null_mut();
