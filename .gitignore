@@ -1,0 +1,42 @@
+# Rust build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Disk & ISO build artifacts
+*.iso
+*.iso.partial
+*.vdi
+*.img
+
+# SQLite WAL & runtime databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs, temp files, and editor state
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.freebuff/
+Quartz.md
+
+# Current root-level build/test artifacts
+root-agent-test-log.md
+run-qemu.sh
+run-qemu-root.sh
+
+# Generated benchmark output
+benchmark-results.json
+*.typescript

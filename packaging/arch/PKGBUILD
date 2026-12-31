@@ -1,0 +1,28 @@
+pkgname=quartz-helper
+pkgver=0.1.0beta1
+pkgrel=1
+pkgdesc='Linux helper daemon and CLI for capability-enforced AI agent sandboxes'
+arch=('x86_64' 'aarch64')
+url='https://github.com/riddhimaan-sth404/quartz'
+license=('Apache-2.0')
+depends=('glibc' 'iproute2' 'shadow')
+makedepends=('cargo' 'pkgconf' 'sqlite')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/quartz"
+  cargo build --release --locked -p quartz-cli -p quartzd -p quartz-privileged-helpers -p quartz-policy
+}
+
+package() {
+  cd "${srcdir}/quartz"
+  install -Dm755 target/release/quartz "${pkgdir}/usr/bin/quartz"
+  install -Dm755 target/release/quartzd "${pkgdir}/usr/bin/quartzd"
+  install -Dm755 target/release/quartz-t2-helper "${pkgdir}/usr/libexec/quartz-t2-helper"
+  install -Dm755 target/release/quartz-t1-policy "${pkgdir}/usr/libexec/quartz-t1-policy"
+  install -Dm644 system/service-units/quartz.slice "${pkgdir}/usr/lib/systemd/system/quartz.slice"
+  install -Dm644 system/service-units/quartzd.service "${pkgdir}/usr/lib/systemd/system/quartzd.service"
+  install -Dm644 system/service-units/quartz-t1-policy.service "${pkgdir}/usr/lib/systemd/system/quartz-t1-policy.service"
+  install -Dm644 system/service-units/quartz-t2-helper.service "${pkgdir}/usr/lib/systemd/system/quartz-t2-helper.service"
+}

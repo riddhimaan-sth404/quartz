@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-bundle:
+    name: Build Linux release bundle (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.98.1
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build release binaries
+        run: |
+          cargo build --release --locked \
+            --target "${{ matrix.target }}" \
+            -p quartz-cli -p quartzd -p quartz-privileged-helpers -p quartz-policy
+
+      - name: Package tarball and SHA-256 checksum
+        run: |
+          mkdir -p dist/service-units
+          for bin in quartz quartzd quartz-t2-helper quartz-t1-policy; do
+            install -m 0755 "target/${{ matrix.target }}/release/${bin}" "dist/${bin}"
+          done
+          cp system/service-units/quartz.slice \
+             system/service-units/quartzd.service \
+             system/service-units/quartz-t1-policy.service \
+             system/service-units/quartz-t2-helper.service \
+             dist/service-units/
+          OUT="quartz-linux-${{ matrix.arch }}.tar.gz"
+          tar -C dist -czf "${OUT}" .
+          sha256sum "${OUT}" > "${OUT}.sha256"
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUT: quartz-linux-${{ matrix.arch }}.tar.gz
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" "${OUT}" "${OUT}.sha256" --clobber \
+            || gh release create "${GITHUB_REF_NAME}" "${OUT}" "${OUT}.sha256" --generate-notes

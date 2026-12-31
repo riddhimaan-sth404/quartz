@@ -1,0 +1,8 @@
+# AppArmor profile for Ubuntu 24.04+ unprivileged user namespaces
+abi <abi/4.0>,
+include <tunables/global>
+
+profile quartz /usr/bin/{quartz,quartzd} flags=(unconfined) {
+  userns,
+  include if exists <local/quartz>
+}

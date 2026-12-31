@@ -1,0 +1,21 @@
+[package]
+name = "quartz-pkgmgr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quartz-types.workspace = true
+quartz-core.workspace = true
+quartz-artifact.workspace = true
+quartz-package.workspace = true
+quartz-generation.workspace = true
+quartz-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+libc.workspace = true
+uuid.workspace = true

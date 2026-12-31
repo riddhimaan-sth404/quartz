@@ -1,0 +1,18 @@
+[package]
+name = "quartz-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quartz-types.workspace = true
+quartz-identity.workspace = true
+quartz-policy.workspace = true
+quartz-backend.workspace = true
+quartz-domain.workspace = true
+quartz-resource.workspace = true
+quartz-audit.workspace = true
+serde.workspace = true
+chrono.workspace = true
+libc.workspace = true

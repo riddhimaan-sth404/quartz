@@ -1,0 +1,10 @@
+[Unit]
+Description=Quartz Domain Isolation Cgroup Slice
+Before=slices.target
+
+[Slice]
+Delegate=cpu memory pids io
+CPUAccounting=yes
+MemoryAccounting=yes
+TasksAccounting=yes
+IOAccounting=yes

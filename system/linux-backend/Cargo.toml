@@ -1,0 +1,13 @@
+[package]
+name = "quartz-linux-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quartz-types.workspace = true
+quartz-backend.workspace = true
+quartz-resource.workspace = true
+chrono.workspace = true
+libc.workspace = true

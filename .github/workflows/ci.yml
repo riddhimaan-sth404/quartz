@@ -1,0 +1,71 @@
+name: Quartz CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quartz-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-test:
+    name: Rust Workspace Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.98.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Enable unprivileged user namespaces and delegated cgroup slice
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mkdir -p /sys/fs/cgroup/quartz.slice/ci-runner
+          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/quartz.slice
+          echo "+cpu +memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null || true
+          echo "+cpu +memory +pids" | tee /sys/fs/cgroup/quartz.slice/cgroup.subtree_control >/dev/null
+
+      - name: Run workspace test suite inside delegated cgroup
+        env:
+          QUARTZ_CGROUP_ROOT: /sys/fs/cgroup/quartz.slice
+        run: |
+          echo $$ | tee /sys/fs/cgroup/quartz.slice/ci-runner/cgroup.procs >/dev/null || \
+            echo $$ | sudo tee /sys/fs/cgroup/quartz.slice/ci-runner/cgroup.procs >/dev/null
+          cargo test --workspace --locked
+
+  shell-and-workflows:
+    name: ShellCheck and Actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Lint installer shell script
+        run: |
+          bash -n docs/install.sh
+          shellcheck docs/install.sh
+
+      - name: Lint GitHub Actions workflows
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7/scripts/download-actionlint.bash) 1.7.7 /tmp
+          /tmp/actionlint -color .github/workflows/*.yml
